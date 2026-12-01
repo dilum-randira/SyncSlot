@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout } from 'node:timers/promises';
 
 const rooms = [
   { id: 'lotus', name: 'Lotus Room', capacity: 6, location: 'Level 1' },
@@ -16,14 +17,14 @@ const localCalendar = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
-export function openStore(databasePath) {
+export async function openStore(databasePath) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
 
   try {
+    await enableWriteAheadLog(database);
     database.exec(`
       PRAGMA busy_timeout = 5000;
-      PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
 
       CREATE TABLE IF NOT EXISTS rooms (
@@ -100,6 +101,25 @@ export function openStore(databasePath) {
       database.close();
     },
   };
+}
+
+export function isDatabaseBusy(error) {
+  return error.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5;
+}
+
+async function enableWriteAheadLog(database) {
+  // SQLite can return BUSY immediately when multiple processes switch journal mode.
+  database.exec('PRAGMA busy_timeout = 100');
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    try {
+      database.exec('PRAGMA journal_mode = WAL');
+      return;
+    } catch (error) {
+      if (!isDatabaseBusy(error) || performance.now() >= deadline) throw error;
+      await setTimeout(50);
+    }
+  }
 }
 
 function seedInventory(database) {

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore } from './store.js';
+import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -30,8 +30,8 @@ class RequestError extends Error {
   }
 }
 
-export function createApp(databasePath = resolve('data/syncslot.sqlite')) {
-  const store = openStore(databasePath);
+export async function createApp(databasePath = resolve('data/syncslot.sqlite')) {
+  const store = await openStore(databasePath);
   const server = createServer(async (request, response) => {
     try {
       const path = request.url.split('?', 1)[0];
@@ -74,7 +74,7 @@ export function createApp(databasePath = resolve('data/syncslot.sqlite')) {
         return sendJson(response, error.status, { error: error.code, message: error.message });
       }
 
-      if (error.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5) {
+      if (isDatabaseBusy(error)) {
         response.setHeader('Retry-After', '1');
         return sendJson(response, 503, { error: 'busy', message: 'Bookings are busy. Please try again.' });
       }
@@ -122,7 +122,7 @@ function sendJson(response, status, content) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const host = process.env.HOST ?? '127.0.0.1';
   const port = Number(process.env.PORT ?? 3000);
-  const server = createApp(process.env.SYNCSLOT_DB);
+  const server = await createApp(process.env.SYNCSLOT_DB);
   server.listen(port, host, () => {
     console.log(`SyncSlot listening at http://${host}:${server.address().port}`);
   });
