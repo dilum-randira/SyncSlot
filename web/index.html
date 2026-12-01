@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Room booking · SyncSlot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
+      <span class="header-context">Workspace bookings</span>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Book a room</h1>
+      <p>Find a space and reserve one hour for your next meeting.</p>
+    </div>
+    <p id="availability-error" class="notice error" role="status" hidden></p>
+    <button id="reload" class="secondary" type="button" hidden>Reload availability</button>
+    <div class="layout">
+      <section class="panel schedule" aria-labelledby="schedule-title">
+        <div class="schedule-heading">
+          <div>
+            <h2 id="schedule-title">Availability</h2>
+            <p>All times are in Sri Lanka Standard Time.</p>
+          </div>
+          <div class="filter">
+            <label for="room-filter">Room</label>
+            <select id="room-filter" disabled></select>
+          </div>
+        </div>
+        <div id="dates" class="dates" role="group" aria-label="Appointment date"></div>
+        <p id="schedule-status" class="schedule-status" role="status">Loading availability…</p>
+        <div id="slots" class="rooms"></div>
+      </section>
+      <section class="panel reservation" aria-labelledby="reservation-title">
+        <h2 id="reservation-title">Your reservation</h2>
+        <div id="selection" class="selection" aria-live="polite">Select an available time to continue.</div>
+        <form id="booking-form">
+          <label for="customer-name">Full name</label>
+          <input id="customer-name" name="name" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
+          <button id="submit" class="primary" type="submit" disabled>Confirm booking</button>
+        </form>
+        <p id="booking-message" class="notice" role="status" hidden></p>
+        <div id="receipt" class="receipt" hidden>
+          <strong>Confirmation reference</strong>
+          <p id="booking-id"></p>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

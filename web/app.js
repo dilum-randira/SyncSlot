@@ -1,0 +1,214 @@
+const dates = document.querySelector('#dates');
+const slots = document.querySelector('#slots');
+const roomFilter = document.querySelector('#room-filter');
+const scheduleStatus = document.querySelector('#schedule-status');
+const availabilityError = document.querySelector('#availability-error');
+const reloadButton = document.querySelector('#reload');
+const selection = document.querySelector('#selection');
+const bookingForm = document.querySelector('#booking-form');
+const submit = document.querySelector('#submit');
+const customerName = document.querySelector('#customer-name');
+const bookingMessage = document.querySelector('#booking-message');
+const bookingId = document.querySelector('#booking-id');
+const receipt = document.querySelector('#receipt');
+
+let rooms = [];
+let inventory = [];
+let selectedDate;
+let selectedSlot;
+let bookingPending = false;
+let calendar;
+
+roomFilter.addEventListener('change', renderSchedule);
+reloadButton.addEventListener('click', loadAvailability);
+bookingForm.addEventListener('submit', reserve);
+await loadAvailability();
+
+async function loadAvailability() {
+  reloadButton.disabled = true;
+  try {
+    const response = await fetch('/api/availability');
+    if (!response.ok) throw new Error('Availability could not be loaded.');
+
+    const data = await response.json();
+    const options = { timeZone: data.timeZone };
+    calendar = {
+      day: new Intl.DateTimeFormat('en-CA', { ...options, dateStyle: 'short' }),
+      weekday: new Intl.DateTimeFormat('en-LK', { ...options, weekday: 'short' }),
+      date: new Intl.DateTimeFormat('en-LK', { ...options, day: 'numeric', month: 'short' }),
+      time: new Intl.DateTimeFormat('en-GB', { ...options, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    };
+    rooms = data.rooms;
+    inventory = data.slots.map((slot) => ({
+      ...slot,
+      localDay: calendar.day.format(new Date(slot.startsAt)),
+    }));
+    const currentFilter = roomFilter.value;
+    roomFilter.replaceChildren(new Option('All rooms', ''));
+    for (const room of rooms) roomFilter.add(new Option(room.name, room.id));
+    if (rooms.some((room) => room.id === currentFilter)) roomFilter.value = currentFilter;
+    roomFilter.disabled = false;
+
+    renderDates();
+    renderSchedule();
+    availabilityError.hidden = true;
+    reloadButton.hidden = true;
+  } catch {
+    availabilityError.textContent = 'Availability could not be refreshed. Try loading it again.';
+    availabilityError.hidden = false;
+    reloadButton.hidden = false;
+    if (!calendar) scheduleStatus.hidden = true;
+  } finally {
+    reloadButton.disabled = false;
+  }
+}
+
+function renderDates() {
+  const firstSlotByDay = new Map();
+  for (const slot of inventory) {
+    if (!firstSlotByDay.has(slot.localDay)) firstSlotByDay.set(slot.localDay, slot);
+  }
+  if (!firstSlotByDay.has(selectedDate)) selectedDate = firstSlotByDay.keys().next().value;
+
+  dates.replaceChildren();
+  for (const [day, slot] of firstSlotByDay) {
+    const date = new Date(slot.startsAt);
+    const button = element('button', 'date-button');
+    button.type = 'button';
+    button.dataset.day = day;
+    button.setAttribute('aria-pressed', String(day === selectedDate));
+    button.append(element('span', 'weekday', calendar.weekday.format(date)), element('strong', '', calendar.date.format(date)));
+    button.addEventListener('click', () => {
+      selectedDate = day;
+      for (const control of dates.children) control.setAttribute('aria-pressed', String(control === button));
+      renderSchedule();
+    });
+    dates.append(button);
+  }
+}
+
+function renderSchedule() {
+  const filteredRooms = rooms.filter((room) => !roomFilter.value || room.id === roomFilter.value);
+  const visibleSlots = inventory.filter((slot) => slot.localDay === selectedDate);
+  slots.replaceChildren();
+
+  for (const room of filteredRooms) {
+    const roomSlots = visibleSlots.filter((slot) => slot.roomId === room.id);
+    if (!roomSlots.length) continue;
+
+    const row = element('section', 'room');
+    const heading = element('div', 'room-heading');
+    heading.append(element('h3', '', room.name), element('p', '', `${room.location} · ${room.capacity} seats`));
+    const group = element('div', 'time-group');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', `Times for ${room.name}`);
+
+    for (const slot of roomSlots) {
+      const button = element('button', 'time-button');
+      button.type = 'button';
+      button.dataset.id = slot.id;
+      button.disabled = !slot.available;
+      button.title = slot.available ? 'Available' : 'Booked';
+      const time = calendar.time.format(new Date(slot.startsAt));
+      button.append(element('span', '', time));
+      if (!slot.available) button.append(element('small', '', 'Booked'));
+      button.addEventListener('click', () => {
+        showMessage('');
+        receipt.hidden = true;
+        setSelection(slot);
+      });
+      group.append(button);
+    }
+    row.append(heading, group);
+    slots.append(row);
+  }
+
+  scheduleStatus.hidden = slots.childElementCount > 0;
+  scheduleStatus.textContent = 'No times are scheduled for this selection.';
+  const current = visibleSlots.find((slot) => slot.id === selectedSlot?.id && slot.available
+    && filteredRooms.some((room) => room.id === slot.roomId));
+  setSelection(current);
+}
+
+function setSelection(slot) {
+  selectedSlot = slot;
+  for (const button of slots.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.id === slot?.id));
+  }
+  const room = rooms.find((item) => item.id === slot?.roomId);
+  if (slot && room) {
+    selection.replaceChildren(element('strong', '', room.name), element('span', '', formatSlot(slot)));
+  } else {
+    selection.textContent = 'Select an available time to continue.';
+  }
+
+  submit.disabled = !slot || bookingPending;
+}
+
+async function reserve(event) {
+  event.preventDefault();
+  if (!selectedSlot || bookingPending) return;
+  const name = customerName.value.trim();
+  if (!name) {
+    showMessage('Enter your name to confirm the booking.', true);
+    customerName.focus();
+    return;
+  }
+
+  const bookedSlot = selectedSlot;
+  const roomName = rooms.find((room) => room.id === bookedSlot.roomId).name;
+  bookingPending = true;
+  submit.disabled = true;
+  submit.textContent = 'Confirming…';
+  showMessage('');
+  receipt.hidden = true;
+
+  try {
+    const response = await fetch('/api/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slotId: bookedSlot.id, name }),
+    });
+    const data = await response.json();
+
+    if (!response.ok) {
+      showMessage(data.message, true);
+      if (response.status === 404 || response.status === 409) {
+        if (selectedSlot?.id === bookedSlot.id) setSelection(undefined);
+        await loadAvailability();
+      }
+      return;
+    }
+
+    showMessage(`Booked ${roomName} for ${formatSlot(bookedSlot)}.`);
+    bookingId.textContent = data.id;
+    receipt.hidden = false;
+    if (selectedSlot?.id === bookedSlot.id) setSelection(undefined);
+    await loadAvailability();
+  } catch {
+    showMessage('The booking result could not be confirmed. Refresh availability before trying again.', true);
+  } finally {
+    bookingPending = false;
+    submit.textContent = 'Confirm booking';
+    submit.disabled = !selectedSlot;
+  }
+}
+
+function formatSlot(slot) {
+  const start = new Date(slot.startsAt);
+  const end = new Date(slot.endsAt);
+  return `${calendar.weekday.format(start)}, ${calendar.date.format(start)} · ${calendar.time.format(start)}–${calendar.time.format(end)}`;
+}
+
+function showMessage(message, error = false) {
+  bookingMessage.textContent = message;
+  bookingMessage.hidden = !message;
+  bookingMessage.classList.toggle('error', error);
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
