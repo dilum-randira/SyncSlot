@@ -10,8 +10,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 test('one slot has exactly one owner across two server processes', { timeout: 15_000 }, async (t) => {
-  const path = await databasePath(t);
-  const [first, second] = await Promise.all([startServer(t, path), startServer(t, path)]);
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
   const { slots } = await availability(first.url);
   const [contested, ...otherSlots] = slots.filter((slot) => slot.available);
 
@@ -33,12 +33,12 @@ test('one slot has exactly one owner across two server processes', { timeout: 15
   assert.deepEqual(otherResults.map(({ status }) => status), [201, 201]);
 
   await Promise.all([first.stop(), second.stop()]);
-  const restarted = await startServer(t, path);
+  const restarted = await fixture.start();
   const restored = await availability(restarted.url);
   assert.equal(restored.slots.find(({ id }) => id === contested.id).available, false);
   assert.equal((await reserve(restarted.url, contested.id, 'Another customer')).status, 409);
 
-  const database = new DatabaseSync(path, { readOnly: true });
+  const database = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const rows = database.prepare('SELECT id FROM bookings WHERE slot_id = ?').all(contested.id);
     assert.deepEqual(rows.map(({ id }) => id), [successes[0].body.id]);
@@ -48,8 +48,8 @@ test('one slot has exactly one owner across two server processes', { timeout: 15
 });
 
 test('booking requests return clear validation and stale inventory responses', { timeout: 15_000 }, async (t) => {
-  const path = await databasePath(t);
-  const { url } = await startServer(t, path);
+  const fixture = await createFixture(t);
+  const { url } = await fixture.start();
   assert.equal((await fetch(url)).status, 200);
   assert.equal((await fetch(`${url}/app.js`)).status, 200);
   assert.equal((await fetch(`${url}/styles.css`)).status, 200);
@@ -63,7 +63,7 @@ test('booking requests return clear validation and stale inventory responses', {
   assert.equal((await post(url, 'a'.repeat(5000))).status, 413);
   assert.equal((await post(url, '{}', 'text/plain')).status, 415);
 
-  const database = new DatabaseSync(path);
+  const database = new DatabaseSync(fixture.path);
   try {
     database.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)')
       .run('elapsed', 'lotus', '2000-01-01T00:00:00.000Z', '2000-01-01T01:00:00.000Z');
@@ -75,13 +75,21 @@ test('booking requests return clear validation and stale inventory responses', {
   assert.equal(expired.body.error, 'slot_elapsed');
 });
 
-async function databasePath(t) {
+async function createFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return join(directory, 'bookings.sqlite');
+  const path = join(directory, 'bookings.sqlite');
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      await Promise.all(cleanup.map((stop) => stop()));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  return { path, start: () => startServer(path, cleanup) };
 }
 
-async function startServer(t, path) {
+async function startServer(path, cleanup) {
   const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
   const child = spawn(process.execPath, [serverPath], {
     env: { ...process.env, HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: path },
@@ -97,7 +105,7 @@ async function startServer(t, path) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await exited;
   }
-  t.after(stop);
+  cleanup.push(stop);
 
   const [line] = await Promise.race([
     once(output, 'line'),

@@ -9,7 +9,12 @@ const rooms = [
   { id: 'harbour', name: 'Harbour Room', capacity: 4, location: 'Level 2' },
 ];
 const openingHours = ['09:00', '10:30', '13:00', '14:30', '16:00'];
-const localCalendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo', dateStyle: 'short' });
+const localCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Colombo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 
 export function openStore(databasePath) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
