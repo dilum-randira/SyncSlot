@@ -9,6 +9,7 @@ const bookingForm = document.querySelector('#booking-form');
 const submit = document.querySelector('#submit');
 const customerName = document.querySelector('#customer-name');
 const bookingMessage = document.querySelector('#booking-message');
+const retryBooking = document.querySelector('#retry-booking');
 const bookingId = document.querySelector('#booking-id');
 const receipt = document.querySelector('#receipt');
 
@@ -17,11 +18,15 @@ let inventory = [];
 let selectedDate;
 let selectedSlot;
 let bookingPending = false;
+let unconfirmedAttempt;
 let calendar;
 
 roomFilter.addEventListener('change', renderSchedule);
 reloadButton.addEventListener('click', loadAvailability);
 bookingForm.addEventListener('submit', reserve);
+retryBooking.addEventListener('click', () => {
+  if (unconfirmedAttempt) sendAttempt(unconfirmedAttempt);
+});
 await loadAvailability();
 
 async function loadAvailability() {
@@ -113,8 +118,10 @@ function renderSchedule() {
       button.append(element('span', '', time));
       if (!slot.available) button.append(element('small', '', 'Booked'));
       button.addEventListener('click', () => {
-        showMessage('');
-        receipt.hidden = true;
+        if (!unconfirmedAttempt && !bookingPending) {
+          showMessage('');
+          receipt.hidden = true;
+        }
         setSelection(slot);
       });
       group.append(button);
@@ -142,12 +149,12 @@ function setSelection(slot) {
     selection.textContent = 'Select an available time to continue.';
   }
 
-  submit.disabled = !slot || bookingPending;
+  updateBookingControls();
 }
 
-async function reserve(event) {
+function reserve(event) {
   event.preventDefault();
-  if (!selectedSlot || bookingPending) return;
+  if (!selectedSlot || bookingPending || unconfirmedAttempt) return;
   const name = customerName.value.trim();
   if (!name) {
     showMessage('Enter your name to confirm the booking.', true);
@@ -155,43 +162,66 @@ async function reserve(event) {
     return;
   }
 
-  const bookedSlot = selectedSlot;
-  const roomName = rooms.find((room) => room.id === bookedSlot.roomId).name;
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(24)),
+    (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const roomName = rooms.find((room) => room.id === selectedSlot.roomId).name;
+  sendAttempt({ key, name, slot: selectedSlot, roomName });
+}
+
+async function sendAttempt(attempt) {
+  if (bookingPending) return;
+  const { key, name, slot, roomName } = attempt;
   bookingPending = true;
-  submit.disabled = true;
-  submit.textContent = 'Confirming…';
+  updateBookingControls();
   showMessage('');
   receipt.hidden = true;
 
   try {
     const response = await fetch('/api/bookings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slotId: bookedSlot.id, name }),
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({ slotId: slot.id, name }),
+      signal: AbortSignal.timeout(15_000),
     });
+    if (response.status >= 500 || response.status === 429) throw new Error('Booking response can be retried.');
+
     const data = await response.json();
+    if (response.ok ? typeof data?.id !== 'string' || data.slotId !== slot.id : typeof data?.message !== 'string') {
+      throw new Error('Unexpected booking response.');
+    }
+
+    unconfirmedAttempt = undefined;
+    retryBooking.hidden = true;
 
     if (!response.ok) {
       showMessage(data.message, true);
       if (response.status === 404 || response.status === 409) {
-        if (selectedSlot?.id === bookedSlot.id) setSelection(undefined);
+        if (selectedSlot?.id === slot.id) setSelection(undefined);
         await loadAvailability();
       }
       return;
     }
 
-    showMessage(`Booked ${roomName} for ${formatSlot(bookedSlot)}.`);
+    showMessage(`Booked ${roomName} for ${formatSlot(slot)}.`);
     bookingId.textContent = data.id;
     receipt.hidden = false;
-    if (selectedSlot?.id === bookedSlot.id) setSelection(undefined);
+    if (selectedSlot?.id === slot.id) setSelection(undefined);
     await loadAvailability();
   } catch {
-    showMessage('The booking result could not be confirmed. Refresh availability before trying again.', true);
+    unconfirmedAttempt = attempt;
+    retryBooking.hidden = false;
+    showMessage(`We couldn't confirm your booking for ${roomName} on ${formatSlot(slot)}. Retry to get the result.`, true);
   } finally {
     bookingPending = false;
-    submit.textContent = 'Confirm booking';
-    submit.disabled = !selectedSlot;
+    updateBookingControls();
   }
+}
+
+function updateBookingControls() {
+  submit.disabled = !selectedSlot || bookingPending || Boolean(unconfirmedAttempt);
+  submit.textContent = bookingPending && !unconfirmedAttempt ? 'Confirming…' : 'Confirm booking';
+  retryBooking.disabled = bookingPending;
+  retryBooking.textContent = bookingPending ? 'Retrying…' : 'Retry booking';
 }
 
 function formatSlot(slot) {

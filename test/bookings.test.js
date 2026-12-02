@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,7 +13,7 @@ test('one slot has exactly one owner across two server processes', { timeout: 15
   const fixture = await createFixture(t);
   const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
   const { slots } = await availability(first.url);
-  const [contested, ...otherSlots] = slots.filter((slot) => slot.available);
+  const [contested, ...otherSlots] = slots.filter(isStableSlot);
 
   const attempts = await Promise.all(Array.from({ length: 30 }, (_, index) => (
     reserve(index % 2 === 0 ? first.url : second.url, contested.id, `Customer ${index}`)
@@ -47,6 +47,89 @@ test('one slot has exactly one owner across two server processes', { timeout: 15
   }
 });
 
+test('idempotent retries converge across processes and survive restart', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const { slots } = await availability(first.url);
+  const [slot, other] = slots.filter(isStableSlot);
+  const key = 'client-key-with-a-unique-booking-001';
+
+  const sends = await Promise.all(Array.from({ length: 24 }, (_, index) => {
+    const url = index % 2 === 0 ? first.url : second.url;
+    return reserve(url, slot.id, '  Same customer  ', key);
+  }));
+  const created = sends.find(({ status }) => status === 201);
+  assert.equal(sends.filter(({ status }) => status === 201).length, 1);
+  assert.equal(created.replayed, null);
+  const replays = sends.filter(({ status }) => status === 200);
+  assert.equal(replays.length, 23);
+  for (const replay of replays) {
+    assert.equal(replay.replayed, 'true');
+    assert.deepEqual(replay.body, created.body);
+  }
+
+  const changedName = await reserve(second.url, slot.id, 'Different customer', key);
+  const changedSlot = await reserve(second.url, other.id, 'Same customer', key);
+  for (const result of [changedName, changedSlot]) {
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error, 'idempotency_key_reused');
+  }
+
+  const independent = await reserve(second.url, slot.id, 'Another customer', 'other-client-key-for-booking-001');
+  assert.equal(independent.status, 409);
+  assert.equal(independent.body.error, 'slot_taken');
+  assert.equal((await availability(second.url)).slots.find(({ id }) => id === other.id).available, true);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const database = new DatabaseSync(fixture.path);
+  try {
+    database.prepare('UPDATE slots SET starts_at = ? WHERE id = ?')
+      .run('2000-01-01T00:00:00.000Z', slot.id);
+    const rows = database.prepare('SELECT id, slot_id AS slotId FROM bookings WHERE idempotency_key = ?').all(key);
+    assert.deepEqual(rows.map((row) => ({ ...row })), [{ id: created.body.id, slotId: slot.id }]);
+  } finally {
+    database.close();
+  }
+
+  const restarted = await fixture.start();
+  const replay = await reserve(restarted.url, slot.id, 'Same customer', key);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.replayed, 'true');
+  assert.deepEqual(replay.body, created.body);
+});
+
+test('concurrent startup upgrades an original database without losing bookings', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const originalSchema = await readFile(new URL('./fixtures/initial-schema.sql', import.meta.url), 'utf8');
+  const original = new DatabaseSync(fixture.path);
+  const startsAt = new Date(Date.now() + 3_600_000).toISOString();
+  const endsAt = new Date(Date.now() + 7_200_000).toISOString();
+
+  try {
+    original.exec(originalSchema);
+    original.prepare('INSERT INTO rooms VALUES (?, ?, ?, ?)').run('legacy', 'Original Room', 3, 'Level 0');
+    original.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run('legacy-slot', 'legacy', startsAt, endsAt);
+    original.prepare('INSERT INTO bookings VALUES (?, ?, ?, ?)').run('legacy-booking', 'legacy-slot', 'Original customer', startsAt);
+  } finally {
+    original.close();
+  }
+
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const source = await availability(first.url);
+  assert.equal(source.slots.find(({ id }) => id === 'legacy-slot').available, false);
+  assert.equal((await reserve(second.url, 'legacy-slot', 'New customer')).status, 409);
+
+  const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
+  try {
+    const version = upgraded.prepare('PRAGMA user_version').get().user_version;
+    assert.equal(version, 2);
+    const booking = upgraded.prepare('SELECT customer_name, idempotency_key FROM bookings WHERE id = ?').get('legacy-booking');
+    assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null });
+  } finally {
+    upgraded.close();
+  }
+});
+
 test('booking requests return clear validation and stale inventory responses', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
   const { url } = await fixture.start();
@@ -56,6 +139,10 @@ test('booking requests return clear validation and stale inventory responses', {
   assert.equal((await fetch(`${url}/api/bookings`)).status, 405);
   assert.equal((await reserve(url, 'unknown', 'Customer')).status, 404);
   assert.equal((await reserve(url, 'unknown', '  ')).status, 400);
+
+  const invalidKey = await reserve(url, 'unknown', 'Customer', 'short-key');
+  assert.equal(invalidKey.status, 400);
+  assert.equal(invalidKey.body.error, 'invalid_idempotency_key');
 
   const invalidJson = await post(url, '{"slotId":');
   assert.equal(invalidJson.status, 400);
@@ -122,15 +209,17 @@ async function availability(url) {
   return response.json();
 }
 
-async function reserve(url, slotId, name) {
-  const response = await post(url, JSON.stringify({ slotId, name }));
-  return { status: response.status, body: await response.json() };
+function isStableSlot(slot) {
+  return slot.available && Date.parse(slot.startsAt) > Date.now() + 60_000;
 }
 
-function post(url, body, contentType = 'application/json') {
-  return fetch(`${url}/api/bookings`, {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body,
-  });
+async function reserve(url, slotId, name, key) {
+  const response = await post(url, JSON.stringify({ slotId, name }), 'application/json', key);
+  return { status: response.status, replayed: response.headers.get('Idempotency-Replayed'), body: await response.json() };
+}
+
+function post(url, body, contentType = 'application/json', key) {
+  const headers = { 'Content-Type': contentType };
+  if (key !== undefined) headers['Idempotency-Key'] = key;
+  return fetch(`${url}/api/bookings`, { method: 'POST', headers, body });
 }
