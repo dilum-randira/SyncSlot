@@ -24,6 +24,11 @@ const migrations = [
 
   CREATE INDEX IF NOT EXISTS slots_by_start ON slots(starts_at);
   `,
+  `
+    ALTER TABLE bookings ADD COLUMN idempotency_key TEXT;
+    CREATE UNIQUE INDEX bookings_by_idempotency_key ON bookings(idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
+  `,
 ];
 
 export function migrate(database) {

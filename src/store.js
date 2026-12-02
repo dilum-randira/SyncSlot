@@ -48,9 +48,13 @@ export async function openStore(databasePath) {
   `);
   const readSlot = database.prepare('SELECT starts_at FROM slots WHERE id = ?');
   const insertBooking = database.prepare(`
-    INSERT INTO bookings (id, slot_id, customer_name, created_at)
-    SELECT ?, id, ?, ? FROM slots WHERE id = ? AND starts_at > ?
-    ON CONFLICT(slot_id) DO NOTHING
+    INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key)
+    SELECT ?, id, ?, ?, ? FROM slots WHERE id = ? AND starts_at > ?
+    ON CONFLICT DO NOTHING
+  `);
+  const readAttempt = database.prepare(`
+    SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name
+    FROM bookings WHERE idempotency_key = ?
   `);
 
   return {
@@ -64,12 +68,18 @@ export async function openStore(databasePath) {
         })),
       };
     },
-    book(slotId, name) {
+    book(slotId, name, idempotencyKey = null) {
       const id = randomUUID();
       const now = new Date().toISOString();
-      const result = insertBooking.run(id, name, now, slotId, now);
+      const result = insertBooking.run(id, name, now, idempotencyKey, slotId, now);
 
       if (result.changes === 1) return { booking: { id, slotId, createdAt: now } };
+
+      const previous = idempotencyKey && readAttempt.get(idempotencyKey);
+      if (previous) {
+        if (previous.slotId !== slotId || previous.name !== name) return { reason: 'idempotency_key_reused' };
+        return { replayed: true, booking: { id: previous.id, slotId, createdAt: previous.createdAt } };
+      }
 
       const slot = readSlot.get(slotId);
       if (!slot) return { reason: 'slot_not_found' };
