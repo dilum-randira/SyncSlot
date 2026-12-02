@@ -14,6 +14,7 @@ const bookingErrors = {
   slot_not_found: [404, 'This slot does not exist.'],
   slot_elapsed: [409, 'This slot has already started. Choose a later time.'],
   slot_taken: [409, 'Someone just booked this slot. Choose another time.'],
+  idempotency_key_reused: [409, 'This booking key belongs to a different request.'],
 };
 
 const headers = {
@@ -51,8 +52,16 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite')) 
           throw new RequestError(400, 'invalid_booking', 'Choose a slot and enter a name of up to 100 characters.');
         }
 
-        const result = store.book(slotId, name);
-        if (result.booking) return sendJson(response, 201, result.booking);
+        const key = request.headers['idempotency-key'];
+        if (key !== undefined && !/^[A-Za-z0-9_-]{32,128}$/.test(key)) {
+          throw new RequestError(400, 'invalid_idempotency_key', 'Use 32–128 letters, digits, hyphens or underscores for the booking key.');
+        }
+
+        const result = store.book(slotId, name, key);
+        if (result.booking) {
+          if (result.replayed) response.setHeader('Idempotency-Replayed', 'true');
+          return sendJson(response, result.replayed ? 200 : 201, result.booking);
+        }
 
         const [status, message] = bookingErrors[result.reason];
         throw new RequestError(status, result.reason, message);
