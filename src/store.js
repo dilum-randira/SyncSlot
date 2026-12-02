@@ -27,7 +27,6 @@ export async function openStore(databasePath) {
     database.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
-
     `);
 
     migrate(database);
@@ -50,7 +49,8 @@ export async function openStore(databasePath) {
   const insertBooking = database.prepare(`
     INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key)
     SELECT ?, id, ?, ?, ? FROM slots WHERE id = ? AND starts_at > ?
-    ON CONFLICT DO NOTHING
+    ON CONFLICT(slot_id) DO NOTHING
+    ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
   `);
   const readAttempt = database.prepare(`
     SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name

@@ -181,6 +181,7 @@ async function sendAttempt(attempt) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify({ slotId: slot.id, name }),
+      signal: AbortSignal.timeout(15_000),
     });
     if (response.status >= 500 || response.status === 429) throw new Error('Booking response can be retried.');
 
