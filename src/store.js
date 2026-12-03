@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
+import { createCustomerStore } from './customers.js';
 import { migrate } from './migrations.js';
 
 const rooms = [
@@ -47,17 +48,31 @@ export async function openStore(databasePath) {
   `);
   const readSlot = database.prepare('SELECT starts_at FROM slots WHERE id = ?');
   const insertBooking = database.prepare(`
-    INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key)
-    SELECT ?, id, ?, ?, ? FROM slots WHERE id = ? AND starts_at > ?
+    INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key, customer_id)
+    SELECT ?, id, ?, ?, ?, ? FROM slots WHERE id = ? AND starts_at > ?
     ON CONFLICT(slot_id) DO NOTHING
     ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
   `);
   const readAttempt = database.prepare(`
-    SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name
+    SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name, customer_id AS customerId
     FROM bookings WHERE idempotency_key = ?
   `);
 
+  const bookingHistory = database.prepare(`
+    SELECT bookings.id, customer_name AS name, created_at AS createdAt,
+      starts_at AS startsAt, ends_at AS endsAt, rooms.name AS room
+    FROM bookings
+    JOIN slots ON slots.id = bookings.slot_id
+    JOIN rooms ON rooms.id = slots.room_id
+    WHERE customer_id = ?
+    ORDER BY created_at DESC, bookings.id DESC
+  `);
+
   return {
+    customers: createCustomerStore(database),
+    history(customerId) {
+      return bookingHistory.all(customerId);
+    },
     availability() {
       return {
         timeZone: 'Asia/Colombo',
@@ -68,16 +83,18 @@ export async function openStore(databasePath) {
         })),
       };
     },
-    book(slotId, name, idempotencyKey = null) {
+    book(slotId, name, idempotencyKey = null, customerId = null) {
       const id = randomUUID();
       const now = new Date().toISOString();
-      const result = insertBooking.run(id, name, now, idempotencyKey, slotId, now);
+      const result = insertBooking.run(id, name, now, idempotencyKey, customerId, slotId, now);
 
       if (result.changes === 1) return { booking: { id, slotId, createdAt: now } };
 
       const previous = idempotencyKey && readAttempt.get(idempotencyKey);
       if (previous) {
-        if (previous.slotId !== slotId || previous.name !== name) return { reason: 'idempotency_key_reused' };
+        if (previous.slotId !== slotId || previous.name !== name || previous.customerId !== customerId) {
+          return { reason: 'idempotency_key_reused' };
+        }
         return { replayed: true, booking: { id: previous.id, slotId, createdAt: previous.createdAt } };
       }
 
