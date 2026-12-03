@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CredentialsBusy, sessionLifetime } from './customers.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
@@ -17,6 +18,8 @@ const bookingErrors = {
   idempotency_key_reused: [409, 'This booking key belongs to a different request.'],
 };
 
+const sessionCookieName = 'syncslot_session';
+
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -31,7 +34,9 @@ class RequestError extends Error {
   }
 }
 
-export async function createApp(databasePath = resolve('data/syncslot.sqlite')) {
+export async function createApp(databasePath = resolve('data/syncslot.sqlite'), {
+  secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
+} = {}) {
   const store = await openStore(databasePath);
   const server = createServer(async (request, response) => {
     try {
@@ -42,9 +47,56 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite')) 
         return sendJson(response, 200, store.availability());
       }
 
+      if (path === '/api/account') {
+        const token = sessionToken(request);
+        if (request.method === 'GET') {
+          const customer = store.customers.current(token);
+          if (!customer && token !== null) setSessionCookie(response, '', 0, secureCookies);
+          return sendJson(response, 200, { customer: customer ?? null });
+        }
+        if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
+
+        requireSameOrigin(request);
+        const input = await readCredentials(request, true);
+        const session = await store.customers.register(input, token);
+        if (!session) throw new RequestError(409, 'email_registered', 'An account already uses this email. Sign in to continue.');
+        setSessionCookie(response, session.token, sessionLifetime, secureCookies);
+        return sendJson(response, 201, { customer: session.customer });
+      }
+
+      if (path === '/api/session') {
+        const token = sessionToken(request);
+        if (request.method === 'DELETE') {
+          requireSameOrigin(request);
+          store.customers.signOut(token);
+          setSessionCookie(response, '', 0, secureCookies);
+          return response.writeHead(204, headers).end();
+        }
+        if (request.method !== 'POST') return methodNotAllowed(response, 'POST, DELETE');
+
+        requireSameOrigin(request);
+        const input = await readCredentials(request);
+        const session = await store.customers.authenticate(input, token);
+        if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
+        setSessionCookie(response, session.token, sessionLifetime, secureCookies);
+        return sendJson(response, 200, { customer: session.customer });
+      }
+
       if (path === '/api/bookings') {
-        if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+        const token = sessionToken(request);
+        if (request.method === 'GET') {
+          const customer = store.customers.current(token);
+          if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to see your bookings.');
+          return sendJson(response, 200, { bookings: store.history(customer.id) });
+        }
+        if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
+
+        requireSameOrigin(request);
         const body = await readJson(request);
+        const customer = store.customers.current(token);
+        if (token !== null && !customer) {
+          throw new RequestError(401, 'sign_in_required', 'Your session expired. Sign in before submitting this booking.');
+        }
         const slotId = body?.slotId;
         const name = typeof body?.name === 'string' ? body.name.trim() : '';
 
@@ -57,7 +109,7 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite')) 
           throw new RequestError(400, 'invalid_idempotency_key', 'Use 32–128 letters, digits, hyphens or underscores for the booking key.');
         }
 
-        const result = store.book(slotId, name, key);
+        const result = store.book(slotId, name, key, customer?.id);
         if (result.booking) {
           if (result.replayed) response.setHeader('Idempotency-Replayed', 'true');
           return sendJson(response, result.replayed ? 200 : 201, result.booking);
@@ -83,6 +135,11 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite')) 
         return sendJson(response, error.status, { error: error.code, message: error.message });
       }
 
+      if (error instanceof CredentialsBusy) {
+        response.setHeader('Retry-After', '1');
+        return sendJson(response, 503, { error: 'auth_busy', message: 'Sign-in is busy. Please try again.' });
+      }
+
       if (isDatabaseBusy(error)) {
         response.setHeader('Retry-After', '1');
         return sendJson(response, 503, { error: 'busy', message: 'Bookings are busy. Please try again.' });
@@ -95,6 +152,46 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite')) 
 
   server.on('close', () => store.close());
   return server;
+}
+
+function sessionToken(request) {
+  const prefix = `${sessionCookieName}=`;
+  const cookies = (request.headers.cookie ?? '').split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(prefix));
+  if (!cookies.length) return null;
+  const value = cookies[0].slice(prefix.length);
+  return cookies.length === 1 && /^[0-9a-f]{64}$/.test(value) ? value : '';
+}
+
+function setSessionCookie(response, token, maxAge, secure) {
+  const attributes = [`${sessionCookieName}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Strict', `Max-Age=${maxAge}`];
+  if (secure) attributes.push('Secure');
+  response.setHeader('Set-Cookie', attributes.join('; '));
+}
+
+function requireSameOrigin(request) {
+  const site = request.headers['sec-fetch-site'];
+  if (site === 'cross-site' || site === 'same-site') {
+    throw new RequestError(403, 'cross_origin_request', 'Submit this request from SyncSlot.');
+  }
+}
+
+async function readCredentials(request, registering = false) {
+  const body = await readJson(request);
+  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body?.password === 'string' ? body.password : '';
+
+  if (email.length > 254 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email) || !password
+    || Buffer.byteLength(password, 'utf8') > 256) {
+    throw new RequestError(400, 'invalid_credentials_input', 'Enter a valid email and a password of up to 256 UTF-8 bytes.');
+  }
+
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  if (registering && (!name || name.length > 100 || [...password].length < 15)) {
+    throw new RequestError(400, 'invalid_registration', 'Enter your name and use a password of at least 15 characters.');
+  }
+  return { email, password, name };
 }
 
 async function readJson(request) {

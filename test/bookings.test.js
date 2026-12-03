@@ -136,7 +136,8 @@ test('booking requests return clear validation and stale inventory responses', {
   assert.equal((await fetch(url)).status, 200);
   assert.equal((await fetch(`${url}/app.js`)).status, 200);
   assert.equal((await fetch(`${url}/styles.css`)).status, 200);
-  assert.equal((await fetch(`${url}/api/bookings`)).status, 405);
+  assert.equal((await fetch(`${url}/api/bookings`, { method: 'PUT' })).status, 405);
+  assert.equal((await fetch(`${url}/api/bookings`)).status, 401);
   assert.equal((await reserve(url, 'unknown', 'Customer')).status, 404);
   assert.equal((await reserve(url, 'unknown', '  ')).status, 400);
 
