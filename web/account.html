@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My bookings · SyncSlot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/account.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
+      <nav aria-label="Main navigation"><a class="header-link" href="/">Book a room</a></nav>
+    </div>
+  </header>
+  <main class="account-page">
+    <div class="intro">
+      <h1>My bookings</h1>
+      <p>Find reservations made while signed into your account.</p>
+    </div>
+    <p id="account-status" role="status" class="notice" hidden></p>
+    <button id="reload-account" class="secondary" type="button" hidden>Reload account</button>
+
+    <section class="panel auth-panel" aria-labelledby="auth-title" id="auth-panel" hidden>
+      <h2 id="auth-title">Sign in</h2>
+      <form id="credentials">
+        <div id="register-name" hidden>
+          <label for="display-name">Full name</label>
+          <input id="display-name" name="name" autocomplete="name" maxlength="100">
+        </div>
+        <label for="account-email">Email</label>
+        <input id="account-email" name="email" type="email" autocomplete="username" maxlength="254" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p id="password-hint" class="account-note" hidden>Use at least 15 characters.</p>
+        <button id="submit-credentials" class="primary" type="submit">Sign in</button>
+      </form>
+      <button id="toggle-auth" class="text-button" type="button">Create an account</button>
+    </section>
+
+    <section class="panel" aria-labelledby="history-title" id="history-panel" hidden>
+      <div class="schedule-heading">
+        <div>
+          <h2 id="history-title">Booking history</h2>
+          <p id="account-identity"></p>
+        </div>
+        <button id="sign-out" class="secondary" type="button">Sign out</button>
+      </div>
+      <p id="history-empty" class="account-note" hidden>You don’t have any bookings yet.</p>
+      <ul id="booking-history" class="booking-history"></ul>
+    </section>
+  </main>
+</body>
+</html>
