@@ -29,6 +29,25 @@ const migrations = [
     CREATE UNIQUE INDEX bookings_by_idempotency_key ON bookings(idempotency_key)
       WHERE idempotency_key IS NOT NULL;
   `,
+  `
+    CREATE TABLE customers (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE customer_sessions (
+      token_hash TEXT PRIMARY KEY,
+      customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX customer_sessions_by_expiry ON customer_sessions(expires_at);
+
+    ALTER TABLE bookings ADD COLUMN customer_id TEXT REFERENCES customers(id);
+    CREATE INDEX bookings_by_customer ON bookings(customer_id, created_at DESC, id DESC);
+  `,
 ];
 
 export function migrate(database) {

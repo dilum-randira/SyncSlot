@@ -122,7 +122,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const version = upgraded.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 2);
+    assert.equal(version, 3);
     const booking = upgraded.prepare('SELECT customer_name, idempotency_key FROM bookings WHERE id = ?').get('legacy-booking');
     assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null });
   } finally {
