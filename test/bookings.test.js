@@ -163,6 +163,112 @@ test('booking requests return clear validation and stale inventory responses', {
   assert.equal(expired.body.error, 'slot_elapsed');
 });
 
+test('account history and receipt replays are private across servers', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(true), fixture.start(true)]);
+  const { slots } = await availability(first.url);
+  const [signedInSlot, guestSlot, unusedSlot] = slots.filter(isStableSlot);
+  const credentials = { email: 'Alice@Example.test', name: 'Alice', password: 'a long test password 1' };
+  const account = await requestJson(first.url, '/api/account', 'POST', credentials);
+  assert.equal(account.status, 201);
+  assert.equal(account.body.customer.email, 'alice@example.test');
+  assert.match(account.setCookie, /HttpOnly; SameSite=Strict; Max-Age=86400; Secure$/);
+
+  const cookie = account.setCookie.split(';')[0];
+  const key = 'same-customer-replay-is-private-001';
+  const signedIn = await requestJson(second.url, '/api/bookings', 'POST',
+    { slotId: signedInSlot.id, name: 'Alice' }, cookie, { 'Idempotency-Key': key });
+  assert.equal(signedIn.status, 201);
+  assert.equal((await reserve(second.url, guestSlot.id, 'Alice')).status, 201);
+
+  const accountHistory = await requestJson(second.url, '/api/bookings', 'GET', undefined, cookie);
+  assert.equal(accountHistory.status, 200);
+  assert.deepEqual(accountHistory.body.bookings.map(({ id }) => id), [signedIn.body.id]);
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET')).status, 401);
+
+  const other = await requestJson(first.url, '/api/account', 'POST',
+    { ...credentials, email: 'bob@example.test' });
+  assert.equal(other.status, 201);
+  const otherCookie = other.setCookie.split(';')[0];
+  const otherHistory = await requestJson(second.url, '/api/bookings', 'GET', undefined, otherCookie);
+  assert.deepEqual(otherHistory.body, { bookings: [] });
+  const retry = { slotId: signedInSlot.id, name: 'Alice' };
+  const retryHeaders = { 'Idempotency-Key': key };
+  const foreignReplay = await requestJson(second.url, '/api/bookings', 'POST', retry, otherCookie, retryHeaders);
+  assert.equal(foreignReplay.status, 409);
+  assert.equal(foreignReplay.body.error, 'idempotency_key_reused');
+
+  const duplicate = await requestJson(second.url, '/api/account', 'POST', { ...credentials, email: 'alice@example.test' });
+  assert.equal(duplicate.status, 409);
+  const missingUser = await requestJson(second.url, '/api/session', 'POST', { ...credentials, email: 'no-user@example.test' });
+  const incorrect = await requestJson(second.url, '/api/session', 'POST', { ...credentials, password: 'a wrong password phrase' });
+  assert.equal(incorrect.status, 401);
+  assert.equal(missingUser.status, 401);
+  assert.deepEqual(incorrect.body, missingUser.body);
+
+  const login = await requestJson(second.url, '/api/session', 'POST', credentials, cookie);
+  assert.equal(login.status, 200);
+  const rotatedCookie = login.setCookie.split(';')[0];
+  assert.notEqual(rotatedCookie, cookie);
+  assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, cookie)).status, 401);
+
+  const ownerReplay = await requestJson(first.url, '/api/bookings', 'POST', retry, rotatedCookie, retryHeaders);
+  assert.equal(ownerReplay.status, 200);
+  assert.deepEqual(ownerReplay.body, signedIn.body);
+
+  const crossOrigin = await requestJson(first.url, '/api/session', 'DELETE', undefined, rotatedCookie,
+    { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET', undefined, rotatedCookie)).status, 200);
+
+  const logout = await requestJson(first.url, '/api/session', 'DELETE', undefined, rotatedCookie);
+  assert.equal(logout.status, 204);
+  assert.match(logout.setCookie, /Max-Age=0; Secure$/);
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET', undefined, rotatedCookie)).status, 401);
+  const afterLogout = await requestJson(second.url, '/api/bookings', 'POST',
+    { slotId: unusedSlot.id, name: 'Alice' }, rotatedCookie);
+  assert.equal(afterLogout.status, 401);
+  assert.equal((await availability(first.url)).slots.find(({ id }) => id === unusedSlot.id).available, true);
+});
+
+test('expired sessions cannot access history and the account page clears their cookie', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const { url } = await fixture.start();
+  const credentials = { email: 'test@example.test', name: 'Customer', password: 'another long test password' };
+  const registered = await requestJson(url, '/api/account', 'POST', credentials);
+  assert.equal(registered.status, 201);
+  const cookie = registered.setCookie.split(';')[0];
+
+  const database = new DatabaseSync(fixture.path);
+  try {
+    database.prepare('UPDATE customer_sessions SET expires_at = 0').run();
+    const row = database.prepare('SELECT password_hash, password_salt FROM customers').get();
+    assert.match(row.password_salt, /^[a-f0-9]{32}$/);
+    assert.match(row.password_hash, /^[a-f0-9]{128}$/);
+    const session = database.prepare('SELECT token_hash FROM customer_sessions').get();
+    assert.notEqual(session.token_hash, cookie.split('=')[1]);
+  } finally {
+    database.close();
+  }
+
+  assert.equal((await requestJson(url, '/api/bookings', 'GET', undefined, cookie)).status, 401);
+  const account = await requestJson(url, '/api/account', 'GET', undefined, cookie);
+  assert.equal(account.status, 200);
+  assert.deepEqual(account.body, { customer: null });
+  assert.match(account.setCookie, /Max-Age=0$/);
+  assert.equal((await fetch(`${url}/account`)).status, 200);
+  assert.equal((await fetch(`${url}/account.js`)).status, 200);
+});
+
+async function requestJson(url, path, method, data, cookie, extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  if (cookie) headers.Cookie = cookie;
+  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(`${url}${path}`, { method, headers, body: JSON.stringify(data) });
+  const body = response.status === 204 ? null : await response.json();
+  return { status: response.status, body, setCookie: response.headers.get('Set-Cookie') };
+}
+
 async function createFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-'));
   const path = join(directory, 'bookings.sqlite');
@@ -174,13 +280,13 @@ async function createFixture(t) {
       await rm(directory, { recursive: true, force: true });
     }
   });
-  return { path, start: () => startServer(path, cleanup) };
+  return { path, start: (secure = false) => startServer(path, cleanup, secure) };
 }
 
-async function startServer(path, cleanup) {
+async function startServer(path, cleanup, secure) {
   const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: path },
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: path, SYNCSLOT_SECURE_COOKIES: secure ? '1' : '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
