@@ -1,0 +1,96 @@
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+
+export const sessionLifetime = 24 * 60 * 60;
+
+const scryptAsync = promisify(scrypt);
+const scryptOptions = { N: 2 ** 15, r: 8, p: 3, maxmem: 48 * 1024 * 1024 };
+const emptySalt = Buffer.alloc(16);
+const emptyHash = Buffer.alloc(64);
+let activeDerivations = 0;
+
+export class CredentialsBusy extends Error {}
+
+export function createCustomerStore(database) {
+  const insert = database.prepare(`
+    INSERT INTO customers (id, email, display_name, password_salt, password_hash)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(email) DO NOTHING
+  `);
+  const byEmail = database.prepare(`
+    SELECT id, email, display_name AS name, password_salt AS salt, password_hash AS hash
+    FROM customers WHERE email = ?
+  `);
+  const insertSession = database.prepare('INSERT INTO customer_sessions VALUES (?, ?, ?)');
+  const removeSession = database.prepare('DELETE FROM customer_sessions WHERE token_hash = ?');
+  const removeExpired = database.prepare('DELETE FROM customer_sessions WHERE expires_at <= ?');
+  const activeCustomer = database.prepare(`
+    SELECT customers.id, customers.email, display_name AS name
+    FROM customer_sessions
+    JOIN customers ON customers.id = customer_sessions.customer_id
+    WHERE token_hash = ? AND expires_at > ?
+  `);
+
+  function issueSession(customer, priorToken) {
+    const token = randomBytes(32).toString('hex');
+    const now = Date.now();
+    removeExpired.run(now);
+    if (priorToken) removeSession.run(hashToken(priorToken));
+    insertSession.run(hashToken(token), customer.id, now + sessionLifetime * 1000);
+    return { customer, token };
+  }
+
+  return {
+    async register({ email, name, password }, priorToken) {
+      const id = randomUUID();
+      const salt = randomBytes(16);
+      const hash = await derivePassword(password, salt);
+      return transaction(database, () => {
+        const { changes } = insert.run(id, email, name, salt.toString('hex'), hash.toString('hex'));
+        return changes === 1 ? issueSession({ id, email, name }, priorToken) : undefined;
+      });
+    },
+    async authenticate({ email, password }, priorToken) {
+      const account = byEmail.get(email);
+      const salt = account ? Buffer.from(account.salt, 'hex') : emptySalt;
+      const expected = account ? Buffer.from(account.hash, 'hex') : emptyHash;
+      const actual = await derivePassword(password, salt);
+      if (!timingSafeEqual(actual, expected) || !account) return undefined;
+
+      const { id, name } = account;
+      return transaction(database, () => issueSession({ id, email, name }, priorToken));
+    },
+    current(token) {
+      return token ? activeCustomer.get(hashToken(token), Date.now()) : undefined;
+    },
+    signOut(token) {
+      if (token) removeSession.run(hashToken(token));
+    },
+  };
+}
+
+async function derivePassword(password, salt) {
+  if (activeDerivations >= 2) throw new CredentialsBusy();
+  activeDerivations++;
+  try {
+    return await scryptAsync(password, salt, 64, scryptOptions);
+  } finally {
+    activeDerivations--;
+  }
+}
+
+function hashToken(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function transaction(database, operation) {
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const result = operation();
+    database.exec('COMMIT');
+    return result;
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
