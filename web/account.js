@@ -14,15 +14,30 @@ const emptyHistory = document.querySelector('#history-empty');
 const status = document.querySelector('#account-status');
 const reload = document.querySelector('#reload-account');
 const signOut = document.querySelector('#sign-out');
+const cancelDialog = document.querySelector('#cancel-dialog');
+const cancelDescription = document.querySelector('#cancel-description');
 
 const date = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium' });
 const time = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Colombo', timeStyle: 'short', hourCycle: 'h23' });
+const bookingStatuses = {
+  upcoming: 'Upcoming',
+  in_progress: 'In progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
 let registering = false;
+let selectedCancellation;
 
 reload.addEventListener('click', loadAccount);
 toggle.addEventListener('click', () => setMode(!registering));
 form.addEventListener('submit', submitCredentials);
 signOut.addEventListener('click', endSession);
+cancelDialog.addEventListener('close', () => {
+  const selection = selectedCancellation;
+  selectedCancellation = undefined;
+  if (cancelDialog.returnValue === 'confirm' && selection) cancelBooking(selection);
+});
 await loadAccount();
 
 async function loadAccount() {
@@ -130,7 +145,11 @@ function showSignedOut() {
 
 function bookingRow(booking) {
   const row = document.createElement('li');
+  const heading = document.createElement('div');
+  heading.className = 'booking-heading';
   const title = document.createElement('strong');
+  const badge = document.createElement('span');
+  badge.className = 'booking-status';
   const schedule = document.createElement('p');
   const reference = document.createElement('p');
   const start = new Date(booking.startsAt);
@@ -138,8 +157,62 @@ function bookingRow(booking) {
   title.textContent = booking.room;
   schedule.textContent = `${date.format(start)} · ${time.format(start)}–${time.format(end)} SLST`;
   reference.textContent = `Reference ${booking.id}`;
-  row.append(title, schedule, reference);
+  badge.textContent = bookingStatuses[booking.status];
+  heading.append(title, badge);
+  row.append(heading, schedule, reference);
+  if (booking.status === 'upcoming') {
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'text-button cancel-booking';
+    action.textContent = 'Cancel booking';
+    action.setAttribute('aria-label', `Cancel booking for ${booking.room}, ${schedule.textContent}`);
+    action.addEventListener('click', () => {
+      selectedCancellation = { booking, action, badge };
+      cancelDescription.textContent = `${booking.room} · ${schedule.textContent}. Cancelling frees this time for someone else.`;
+      cancelDialog.returnValue = '';
+      cancelDialog.showModal();
+    });
+    row.append(action);
+  }
   return row;
+}
+
+async function cancelBooking({ booking, action, badge }) {
+  setCancellationPending(true);
+  showStatus('Cancelling booking…');
+  try {
+    const response = await fetch(`/api/bookings/${encodeURIComponent(booking.id)}/cancel`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 401) showSignedOut();
+    if (response.status === 409) markCancellationResult(action, badge, 'Started');
+
+    await readResponse(response);
+    markCancellationResult(action, badge, 'Cancelled');
+    showStatus('Booking cancelled. The slot is available for booking again.');
+  } catch (error) {
+    if (error.name === 'TimeoutError' || error instanceof TypeError) {
+      showStatus('We couldn’t confirm your cancellation. You can safely try again.', true);
+    } else {
+      showStatus(error.message, true);
+    }
+  } finally {
+    setCancellationPending(false);
+  }
+}
+
+function markCancellationResult(action, badge, label) {
+  badge.textContent = label;
+  badge.tabIndex = -1;
+  badge.focus();
+  action.remove();
+}
+
+function setCancellationPending(pending) {
+  signOut.disabled = pending;
+  history.setAttribute('aria-busy', String(pending));
+  for (const button of history.querySelectorAll('.cancel-booking')) button.disabled = pending;
 }
 
 async function readResponse(response) {
