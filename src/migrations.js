@@ -48,6 +48,29 @@ const migrations = [
     ALTER TABLE bookings ADD COLUMN customer_id TEXT REFERENCES customers(id);
     CREATE INDEX bookings_by_customer ON bookings(customer_id, created_at DESC, id DESC);
   `,
+  `
+    CREATE TABLE bookings_v4 (
+      id TEXT PRIMARY KEY,
+      slot_id TEXT NOT NULL REFERENCES slots(id),
+      customer_name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      idempotency_key TEXT,
+      customer_id TEXT REFERENCES customers(id),
+      cancelled_at TEXT
+    ) STRICT;
+
+    INSERT INTO bookings_v4 (id, slot_id, customer_name, created_at, idempotency_key, customer_id)
+      SELECT id, slot_id, customer_name, created_at, idempotency_key, customer_id FROM bookings;
+
+    DROP TABLE bookings;
+    ALTER TABLE bookings_v4 RENAME TO bookings;
+
+    CREATE UNIQUE INDEX bookings_by_active_slot ON bookings(slot_id)
+      WHERE cancelled_at IS NULL;
+    CREATE UNIQUE INDEX bookings_by_idempotency_key ON bookings(idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX bookings_by_customer ON bookings(customer_id, created_at DESC, id DESC);
+  `,
 ];
 
 export function migrate(database) {
