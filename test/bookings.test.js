@@ -122,9 +122,10 @@ test('concurrent startup upgrades an original database without losing bookings',
   const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const version = upgraded.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 3);
-    const booking = upgraded.prepare('SELECT customer_name, idempotency_key FROM bookings WHERE id = ?').get('legacy-booking');
-    assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null });
+    assert.equal(version, 4);
+    assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
+    const booking = upgraded.prepare('SELECT customer_name, idempotency_key, customer_id, cancelled_at FROM bookings WHERE id = ?').get('legacy-booking');
+    assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null, customer_id: null, cancelled_at: null });
   } finally {
     upgraded.close();
   }
@@ -259,6 +260,115 @@ test('expired sessions cannot access history and the account page clears their c
   assert.equal((await fetch(`${url}/account`)).status, 200);
   assert.equal((await fetch(`${url}/account.js`)).status, 200);
 });
+
+test('cancellation is limited to the owner of an upcoming booking', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const { url } = await fixture.start();
+  const { slots } = await availability(url);
+  const [upcoming, elapsed, guestSlot] = slots.filter(isStableSlot);
+  const owner = await registerCustomer(url, 'owner');
+  const stranger = await registerCustomer(url, 'stranger');
+  const first = await requestJson(url, '/api/bookings', 'POST', { slotId: upcoming.id, name: 'owner' }, owner);
+  const second = await requestJson(url, '/api/bookings', 'POST', { slotId: elapsed.id, name: 'owner' }, owner);
+  const guest = await reserve(url, guestSlot.id, 'owner');
+  for (const booking of [first, second, guest]) assert.equal(booking.status, 201);
+
+  const cancel = `/api/bookings/${first.body.id}/cancellation`;
+  const wrongMethod = await fetch(`${url}${cancel}`, { method: 'POST', headers: { Cookie: owner } });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get('Allow'), 'PUT');
+  assert.equal((await requestJson(url, cancel, 'PUT')).status, 401);
+  assert.equal((await requestJson(url, cancel, 'PUT', undefined, owner, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  const otherCustomer = await requestJson(url, cancel, 'PUT', undefined, stranger);
+  const missing = await requestJson(url, '/api/bookings/00000000-0000-0000-0000-000000000000/cancellation', 'PUT', undefined, owner);
+  const guestAttempt = await requestJson(url, `/api/bookings/${guest.body.id}/cancellation`, 'PUT', undefined, owner);
+  for (const result of [otherCustomer, missing, guestAttempt]) {
+    assert.equal(result.status, 404);
+    assert.deepEqual(result.body, missing.body);
+  }
+  assert.equal((await availability(url)).slots.find(({ id }) => id === upcoming.id).available, false);
+
+  const database = new DatabaseSync(fixture.path);
+  try {
+    database.prepare('UPDATE slots SET starts_at = ?, ends_at = ? WHERE id = ?')
+      .run('2000-01-01T00:00:00.000Z', '2000-01-01T01:00:00.000Z', elapsed.id);
+  } finally {
+    database.close();
+  }
+  const tooLate = await requestJson(url, `/api/bookings/${second.body.id}/cancellation`, 'PUT', undefined, owner);
+  assert.equal(tooLate.status, 409);
+  assert.equal(tooLate.body.error, 'booking_started');
+
+  const confirmed = await requestJson(url, cancel, 'PUT', undefined, owner);
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.body.id, first.body.id);
+  assert.ok(Number.isFinite(Date.parse(confirmed.body.cancelledAt)));
+  assert.equal((await availability(url)).slots.find(({ id }) => id === upcoming.id).available, true);
+  const history = await requestJson(url, '/api/bookings', 'GET', undefined, owner);
+  assert.equal(history.body.bookings.find(({ id }) => id === first.body.id).status, 'cancelled');
+  assert.equal(history.body.bookings.find(({ id }) => id === second.body.id).status, 'completed');
+});
+
+test('concurrent cancellations release at most one replacement booking and preserve receipt replays', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'owner');
+  const { slots } = await availability(first.url);
+  const slot = slots.find(isStableSlot);
+  const booking = { slotId: slot.id, name: 'owner' };
+  const headers = { 'Idempotency-Key': 'concurrent-cancellation-replay-001' };
+  const original = await requestJson(first.url, '/api/bookings', 'POST', booking, cookie, headers);
+  assert.equal(original.status, 201);
+  const cancelPath = `/api/bookings/${original.body.id}/cancellation`;
+  const cancellation = Promise.all(Array.from({ length: 12 }, (_, index) => (
+    requestJson(index % 2 ? second.url : first.url, cancelPath, 'PUT', undefined, cookie)
+  )));
+  const submit = async () => Promise.all(Array.from({ length: 24 }, (_, index) => (
+    reserve(index % 2 ? first.url : second.url, slot.id, `New customer ${index}`)
+  )));
+  const [cancellations, contenders] = await Promise.all([cancellation, submit()]);
+  for (const response of cancellations) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, cancellations[0].body);
+  }
+  assert.ok(contenders.every(({ status }) => status === 201 || status === 409));
+  const winners = contenders.filter(({ status }) => status === 201);
+  assert.ok(winners.length <= 1);
+  if (!winners.length) {
+    const afterRelease = await submit();
+    assert.ok(afterRelease.every(({ status }) => status === 201 || status === 409));
+    winners.push(...afterRelease.filter(({ status }) => status === 201));
+  }
+  assert.equal(winners.length, 1);
+  assert.notEqual(winners[0].body.id, original.body.id);
+  assert.equal((await availability(first.url)).slots.find(({ id }) => id === slot.id).available, false);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start();
+  const replay = await requestJson(restarted.url, '/api/bookings', 'POST', booking, cookie, headers);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, { ...original.body, cancelledAt: cancellations[0].body.cancelledAt });
+  const repeatedCancel = await requestJson(restarted.url, cancelPath, 'PUT', undefined, cookie);
+  assert.deepEqual(repeatedCancel.body, cancellations[0].body);
+  assert.equal((await availability(restarted.url)).slots.find(({ id }) => id === slot.id).available, false);
+
+  const database = new DatabaseSync(fixture.path, { readOnly: true });
+  try {
+    const records = database.prepare('SELECT id, cancelled_at AS cancelledAt FROM bookings WHERE slot_id = ?').all(slot.id);
+    assert.equal(records.length, 2);
+    assert.equal(records.find(({ id }) => id === original.body.id).cancelledAt, repeatedCancel.body.cancelledAt);
+    assert.deepEqual(records.filter(({ cancelledAt }) => cancelledAt === null).map(({ id }) => id), [winners[0].body.id]);
+  } finally {
+    database.close();
+  }
+});
+
+async function registerCustomer(url, name) {
+  const account = await requestJson(url, '/api/account', 'POST',
+    { email: `${name}@example.test`, name, password: 'a long test password 1' });
+  assert.equal(account.status, 201);
+  return account.setCookie.split(';')[0];
+}
 
 async function requestJson(url, path, method, data, cookie, extraHeaders = {}) {
   const headers = { ...extraHeaders };

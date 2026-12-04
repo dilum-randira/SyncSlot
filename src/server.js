@@ -18,6 +18,8 @@ const bookingErrors = {
   slot_elapsed: [409, 'This slot has already started. Choose a later time.'],
   slot_taken: [409, 'Someone just booked this slot. Choose another time.'],
   idempotency_key_reused: [409, 'This booking key belongs to a different request.'],
+  booking_not_found: [404, 'This booking was not found.'],
+  booking_started: [409, 'This booking has already started and can’t be cancelled.'],
 };
 
 const sessionCookieName = 'syncslot_session';
@@ -82,6 +84,19 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
         return sendJson(response, 200, { customer: session.customer });
+      }
+
+      const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancellation$/.exec(path);
+      if (cancellation) {
+        if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+        requireSameOrigin(request);
+        const customer = store.customers.current(sessionToken(request));
+        if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to cancel your booking.');
+
+        const result = store.cancel(cancellation[1], customer.id);
+        if (result.booking) return sendJson(response, 200, result.booking);
+        const [status, message] = bookingErrors[result.reason];
+        throw new RequestError(status, result.reason, message);
       }
 
       if (path === '/api/bookings') {

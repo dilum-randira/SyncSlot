@@ -13,7 +13,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Upgrades | Startup preserves reservations written by the original schema while applying migrations. | Automated integration coverage |
 | Account sessions | Customers can register, sign in and sign out. Expired sessions cannot view private history or book on an account’s behalf. | Implemented for local testing |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
-| Cancellation | Customers can cancel their reservations and eligible slots become available for another booking. | Planned |
+| Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Operator management | Operators can manage rooms and available slots with authorized access. | Planned |
 | Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
 
@@ -22,20 +22,20 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Dates (Asia/Colombo) | SDLC phase | Outcome |
 | --- | --- | --- |
 | 2–9 December 2026 | Requirements, design and initial implementation | Establish booking rules, merge a working reservation flow, and verify concurrent booking and retry behavior. |
-| 10–23 December 2026 | Implementation | Complete customer booking management with authorized cancellation. Verify how cancellation interacts with request replay. |
+| 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, then define operator permissions and room scheduling rules. |
 | 24 December 2026–9 January 2027 | Implementation and integration | Add operator scheduling and inventory management using versioned database migrations. Confirm the target deployment topology. |
 | 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Evaluate sign-in throttling, email verification, and account recovery for public registration. |
 | 24 January–2 February 2027 | Release | Verify setup on a fresh checkout, run the acceptance suite and publish a working release with operational notes. |
 
 ## Concurrency design
 
-The first increment uses Node.js and SQLite with a persistent file. Slots are fixed-duration inventory rows. A database uniqueness constraint on the booking's slot ID is the authority for ownership. The booking write conditionally inserts against a future slot in one statement. The server reports HTTP 409 when another request owns the slot, including when different server processes use the same database file. A stale availability view can race a reservation, so the UI refreshes after a conflict.
+The first increment uses Node.js and SQLite with a persistent file. Slots are fixed-duration inventory rows. A unique partial index on the slot ID enforces one active booking per slot. The booking write conditionally inserts against a future slot in one statement. The server reports HTTP 409 when another request owns the slot, including when different server processes use the same database file. A stale availability view can race a reservation, so the UI refreshes after a conflict.
 
-SQLite supports the first single-host deployment. Evaluate PostgreSQL if independent app hosts or remote database management become release requirements. The booking insert stores the request key in the same row it uses to claim a slot. The database enforces uniqueness for both. A matching replay returns the saved receipt even after the slot has elapsed. A changed slot, name, or booking owner with the same key returns HTTP 409. The browser keeps its retry request in memory until it receives a definitive response.
+SQLite supports the first single-host deployment. Evaluate PostgreSQL if independent app hosts or remote database management become release requirements. The booking insert stores the request key in the same row it uses to claim a slot. The database enforces uniqueness for active slot bookings and preserves request-key uniqueness after cancellation. A matching replay returns the saved receipt even after the slot has elapsed. A changed slot, name, or booking owner with the same key returns HTTP 409. The browser keeps its retry request in memory until it receives a definitive response.
 
 The account identity comes from a server-validated session, and the same booking insert saves the associated owner. Existing reservations have no account owner. Session cookies use HttpOnly and SameSite=Strict, with Secure enabled for HTTPS hosting. The database stores salted scrypt password hashes and a hash of each session token. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
 
-Cancellation must preserve historical booking records and their request keys. Define the authorized cancellation flow and verify concurrent cancellation, rebooking and replay together before making it available.
+Cancellation updates an owned, upcoming booking in one database statement. The same write removes the booking from the active-slot index. The booking record and request key remain in history. Repeat cancellations return the first cancellation timestamp, and a replay after cancellation returns the cancelled receipt. Clients that send request keys must use a new key to rebook the slot.
 
 ## Increment workflow
 

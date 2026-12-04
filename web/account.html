@@ -50,6 +50,14 @@
       <p id="history-empty" class="account-note" hidden>You don’t have any bookings yet.</p>
       <ul id="booking-history" class="booking-history"></ul>
     </section>
+    <dialog id="cancel-dialog" aria-labelledby="cancel-title" aria-describedby="cancel-description">
+      <h2 id="cancel-title">Cancel this booking?</h2>
+      <p id="cancel-description"></p>
+      <form method="dialog" class="dialog-actions">
+        <button class="secondary" value="keep" autofocus>Keep booking</button>
+        <button class="danger-button" value="confirm">Confirm cancellation</button>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>

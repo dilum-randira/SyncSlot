@@ -12,6 +12,7 @@ const rooms = [
   { id: 'harbour', name: 'Harbour Room', capacity: 4, location: 'Level 2' },
 ];
 const openingHours = ['09:00', '10:30', '13:00', '14:30', '16:00'];
+const sqliteNow = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const localCalendar = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Colombo',
   year: 'numeric',
@@ -42,25 +43,33 @@ export async function openStore(databasePath) {
     SELECT slots.id, room_id AS roomId, starts_at AS startsAt, ends_at AS endsAt,
       bookings.id IS NULL AS available
     FROM slots
-    LEFT JOIN bookings ON bookings.slot_id = slots.id
+    LEFT JOIN bookings ON bookings.slot_id = slots.id AND bookings.cancelled_at IS NULL
     WHERE slots.starts_at > ?
     ORDER BY slots.starts_at, room_id
   `);
   const readSlot = database.prepare('SELECT starts_at FROM slots WHERE id = ?');
   const insertBooking = database.prepare(`
     INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key, customer_id)
-    SELECT ?, id, ?, ?, ?, ? FROM slots WHERE id = ? AND starts_at > ?
-    ON CONFLICT(slot_id) DO NOTHING
+    SELECT ?, id, ?, ${sqliteNow}, ?, ? FROM slots WHERE id = ? AND starts_at > ${sqliteNow}
+    ON CONFLICT(slot_id) WHERE cancelled_at IS NULL DO NOTHING
     ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+    RETURNING id, slot_id AS slotId, created_at AS createdAt
   `);
   const readAttempt = database.prepare(`
-    SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name, customer_id AS customerId
+    SELECT id, slot_id AS slotId, created_at AS createdAt, customer_name AS name,
+      customer_id AS customerId, cancelled_at AS cancelledAt
     FROM bookings WHERE idempotency_key = ?
   `);
 
   const bookingHistory = database.prepare(`
     SELECT bookings.id, customer_name AS name, created_at AS createdAt,
-      starts_at AS startsAt, ends_at AS endsAt, rooms.name AS room
+      starts_at AS startsAt, ends_at AS endsAt, rooms.name AS room, cancelled_at AS cancelledAt,
+      CASE
+        WHEN cancelled_at IS NOT NULL THEN 'cancelled'
+        WHEN starts_at > ${sqliteNow} THEN 'upcoming'
+        WHEN ends_at > ${sqliteNow} THEN 'in_progress'
+        ELSE 'completed'
+      END AS status
     FROM bookings
     JOIN slots ON slots.id = bookings.slot_id
     JOIN rooms ON rooms.id = slots.room_id
@@ -68,10 +77,28 @@ export async function openStore(databasePath) {
     ORDER BY created_at DESC, bookings.id DESC
   `);
 
+  const cancelActiveBooking = database.prepare(`
+    UPDATE bookings SET cancelled_at = ${sqliteNow}
+    WHERE id = ? AND customer_id = ? AND cancelled_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM slots WHERE slots.id = bookings.slot_id AND starts_at > ${sqliteNow}
+      )
+    RETURNING id, cancelled_at AS cancelledAt
+  `);
+  const readCancellation = database.prepare(`
+    SELECT id, cancelled_at AS cancelledAt FROM bookings WHERE id = ? AND customer_id = ?
+  `);
+
   return {
     customers: createCustomerStore(database),
     history(customerId) {
       return bookingHistory.all(customerId);
+    },
+    cancel(bookingId, customerId) {
+      const booking = cancelActiveBooking.get(bookingId, customerId) ?? readCancellation.get(bookingId, customerId);
+      if (!booking) return { reason: 'booking_not_found' };
+      if (!booking.cancelledAt) return { reason: 'booking_started' };
+      return { booking };
     },
     availability() {
       return {
@@ -84,23 +111,22 @@ export async function openStore(databasePath) {
       };
     },
     book(slotId, name, idempotencyKey = null, customerId = null) {
-      const id = randomUUID();
-      const now = new Date().toISOString();
-      const result = insertBooking.run(id, name, now, idempotencyKey, customerId, slotId, now);
-
-      if (result.changes === 1) return { booking: { id, slotId, createdAt: now } };
+      const booking = insertBooking.get(randomUUID(), name, idempotencyKey, customerId, slotId);
+      if (booking) return { booking };
 
       const previous = idempotencyKey && readAttempt.get(idempotencyKey);
       if (previous) {
         if (previous.slotId !== slotId || previous.name !== name || previous.customerId !== customerId) {
           return { reason: 'idempotency_key_reused' };
         }
-        return { replayed: true, booking: { id: previous.id, slotId, createdAt: previous.createdAt } };
+        const receipt = { id: previous.id, slotId, createdAt: previous.createdAt };
+        if (previous.cancelledAt) receipt.cancelledAt = previous.cancelledAt;
+        return { replayed: true, booking: receipt };
       }
 
       const slot = readSlot.get(slotId);
       if (!slot) return { reason: 'slot_not_found' };
-      if (slot.starts_at <= now) return { reason: 'slot_elapsed' };
+      if (slot.starts_at <= new Date().toISOString()) return { reason: 'slot_elapsed' };
       return { reason: 'slot_taken' };
     },
     close() {
