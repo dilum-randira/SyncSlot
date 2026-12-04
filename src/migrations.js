@@ -71,6 +71,11 @@ const migrations = [
       WHERE idempotency_key IS NOT NULL;
     CREATE INDEX bookings_by_customer ON bookings(customer_id, created_at DESC, id DESC);
   `,
+  `
+    ALTER TABLE customers ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'
+      CHECK (role IN ('customer', 'operator'));
+    CREATE UNIQUE INDEX rooms_by_name_and_location ON rooms(name COLLATE NOCASE, location COLLATE NOCASE);
+  `,
 ];
 
 export function migrate(database) {

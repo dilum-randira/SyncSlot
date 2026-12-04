@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CredentialsBusy, sessionLifetime } from './customers.js';
+import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
@@ -196,11 +196,10 @@ function requireSameOrigin(request) {
 
 async function readCredentials(request, registering = false) {
   const body = await readJson(request);
-  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const email = normalizeEmail(body?.email);
   const password = typeof body?.password === 'string' ? body.password : '';
 
-  if (email.length > 254 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email) || !password
-    || Buffer.byteLength(password, 'utf8') > 256) {
+  if (!email || !password || Buffer.byteLength(password, 'utf8') > 256) {
     throw new RequestError(400, 'invalid_credentials_input', 'Enter a valid email and a password of up to 256 UTF-8 bytes.');
   }
 
