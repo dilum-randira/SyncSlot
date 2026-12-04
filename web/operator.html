@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage rooms · SyncSlot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/operator.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
+      <nav aria-label="Main navigation"><a class="header-link" href="/account">My bookings</a></nav>
+    </div>
+  </header>
+  <main class="operator-page">
+    <div class="intro">
+      <h1>Manage rooms</h1>
+      <p>Add rooms and update the information customers see when booking.</p>
+    </div>
+    <p id="operator-status" class="notice" role="status">Loading rooms…</p>
+    <a id="operator-sign-in" class="text-button" href="/account" hidden>Sign in</a>
+    <button id="reload-rooms" class="secondary" type="button" hidden>Reload rooms</button>
+    <div id="room-management" class="layout" hidden>
+      <section class="panel" aria-labelledby="room-list-title">
+        <div class="schedule-heading">
+          <h2 id="room-list-title">Rooms</h2>
+          <button id="new-room" class="secondary" type="button">Add room</button>
+        </div>
+        <p id="room-empty" class="account-note" hidden>No rooms have been added.</p>
+        <ul id="operator-rooms" class="booking-history"></ul>
+      </section>
+      <section class="panel" aria-labelledby="room-editor-title">
+        <h2 id="room-editor-title">Add a room</h2>
+        <form id="room-editor" class="room-editor">
+          <label for="room-name">Room name</label>
+          <input id="room-name" maxlength="100" required>
+          <label for="room-location">Location</label>
+          <input id="room-location" maxlength="120" required>
+          <label for="room-capacity">Capacity</label>
+          <input id="room-capacity" type="number" min="1" step="1" inputmode="numeric" required>
+          <button id="save-room" class="primary" type="submit">Save room</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

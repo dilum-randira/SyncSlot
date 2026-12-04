@@ -208,3 +208,10 @@ input { width: 100%; min-height: 44px; }
 .dialog-actions .secondary { margin: 0; }
 .danger-button { background: #8d2e2c; color: white; border: 1px solid #8d2e2c; border-radius: 8px; min-height: 44px; padding: 9px 14px; font-weight: 700; }
 .danger-button:hover { background: #702522; }
+
+.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.account-actions a, #operator-sign-in { display: inline-flex; align-items: center; }
+.operator-page > .notice { margin: 0 0 12px; }
+#new-room { margin: 0; }
+.room-editor { margin-top: 16px; }
+#operator-rooms .text-button { margin-top: 4px; }
