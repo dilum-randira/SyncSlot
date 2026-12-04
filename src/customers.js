@@ -11,6 +11,11 @@ let activeDerivations = 0;
 
 export class CredentialsBusy extends Error {}
 
+export function normalizeEmail(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return email.length <= 254 && /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email) ? email : '';
+}
+
 export function createCustomerStore(database) {
   const insert = database.prepare(`
     INSERT INTO customers (id, email, display_name, password_salt, password_hash)
@@ -18,18 +23,20 @@ export function createCustomerStore(database) {
     ON CONFLICT(email) DO NOTHING
   `);
   const byEmail = database.prepare(`
-    SELECT id, email, display_name AS name, password_salt AS salt, password_hash AS hash
+    SELECT id, email, display_name AS name, role, password_salt AS salt, password_hash AS hash
     FROM customers WHERE email = ?
   `);
   const insertSession = database.prepare('INSERT INTO customer_sessions VALUES (?, ?, ?)');
   const removeSession = database.prepare('DELETE FROM customer_sessions WHERE token_hash = ?');
   const removeExpired = database.prepare('DELETE FROM customer_sessions WHERE expires_at <= ?');
   const activeCustomer = database.prepare(`
-    SELECT customers.id, customers.email, display_name AS name
+    SELECT customers.id, customers.email, display_name AS name, customers.role
     FROM customer_sessions
     JOIN customers ON customers.id = customer_sessions.customer_id
     WHERE token_hash = ? AND expires_at > ?
   `);
+
+  const updateRole = database.prepare('UPDATE customers SET role = ? WHERE email = ? RETURNING email, role');
 
   function issueSession(customer, priorToken) {
     const token = randomBytes(32).toString('hex');
@@ -47,7 +54,7 @@ export function createCustomerStore(database) {
       const hash = await derivePassword(password, salt);
       return transaction(database, () => {
         const { changes } = insert.run(id, email, name, salt.toString('hex'), hash.toString('hex'));
-        return changes === 1 ? issueSession({ id, email, name }, priorToken) : undefined;
+        return changes === 1 ? issueSession({ id, email, name, role: 'customer' }, priorToken) : undefined;
       });
     },
     async authenticate({ email, password }, priorToken) {
@@ -57,8 +64,11 @@ export function createCustomerStore(database) {
       const actual = await derivePassword(password, salt);
       if (!timingSafeEqual(actual, expected) || !account) return undefined;
 
-      const { id, name } = account;
-      return transaction(database, () => issueSession({ id, email, name }, priorToken));
+      const { id, name, role } = account;
+      return transaction(database, () => issueSession({ id, email, name, role }, priorToken));
+    },
+    setRole(email, role) {
+      return updateRole.get(role, email);
     },
     current(token) {
       return token ? activeCustomer.get(hashToken(token), Date.now()) : undefined;

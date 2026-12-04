@@ -14,6 +14,7 @@ const emptyHistory = document.querySelector('#history-empty');
 const status = document.querySelector('#account-status');
 const reload = document.querySelector('#reload-account');
 const signOut = document.querySelector('#sign-out');
+const operatorLink = document.querySelector('#operator-link');
 const cancelDialog = document.querySelector('#cancel-dialog');
 const cancelDescription = document.querySelector('#cancel-description');
 
@@ -116,6 +117,7 @@ async function showHistory(customer) {
   history.replaceChildren(...bookings.map(bookingRow));
   emptyHistory.hidden = bookings.length > 0;
   identity.textContent = customer.email;
+  operatorLink.hidden = customer.role !== 'operator';
   authPanel.hidden = true;
   historyPanel.hidden = false;
 }
@@ -138,6 +140,7 @@ async function endSession() {
 function showSignedOut() {
   history.replaceChildren();
   identity.textContent = '';
+  operatorLink.hidden = true;
   historyPanel.hidden = true;
   authPanel.hidden = false;
   setMode(false);

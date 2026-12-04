@@ -2,13 +2,15 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CredentialsBusy, sessionLifetime } from './customers.js';
+import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/account', ['account.html', 'text/html; charset=utf-8']],
   ['/account.js', ['account.js', 'text/javascript; charset=utf-8']],
+  ['/operator', ['operator.html', 'text/html; charset=utf-8']],
+  ['/operator.js', ['operator.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
@@ -84,6 +86,36 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
         return sendJson(response, 200, { customer: session.customer });
+      }
+
+      const operatorRoom = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})$/.exec(path);
+      if (path === '/api/operator/rooms' || operatorRoom) {
+        const expectedMethod = operatorRoom ? 'PUT' : 'POST';
+        if (!operatorRoom && request.method === 'GET') {
+          requireOperator(store, request);
+          return sendJson(response, 200, { rooms: store.rooms.list() });
+        }
+        if (request.method !== expectedMethod) {
+          return methodNotAllowed(response, operatorRoom ? 'PUT' : 'GET, POST');
+        }
+
+        requireSameOrigin(request);
+        const operator = requireOperator(store, request);
+        const room = await readRoom(request);
+        try {
+          const saved = operatorRoom
+            ? store.rooms.update(operatorRoom[1], room, operator.id)
+            : store.rooms.create(room, operator.id);
+          if (saved) return sendJson(response, operatorRoom ? 200 : 201, { room: saved });
+
+          requireOperator(store, request);
+          throw new RequestError(404, 'room_not_found', 'This room was not found.');
+        } catch (error) {
+          if (error.code === 'ERR_SQLITE_ERROR' && error.errcode === 2067) {
+            throw new RequestError(409, 'room_exists', 'A room at this location already has that name.');
+          }
+          throw error;
+        }
       }
 
       const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancellation$/.exec(path);
@@ -194,13 +226,31 @@ function requireSameOrigin(request) {
   }
 }
 
+function requireOperator(store, request) {
+  const customer = store.customers.current(sessionToken(request));
+  if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to open room management.');
+  if (customer.role !== 'operator') throw new RequestError(403, 'operator_required', 'Room management requires operator access.');
+  return customer;
+}
+
+async function readRoom(request) {
+  const body = await readJson(request);
+  const name = typeof body?.name === 'string' ? body.name.normalize('NFC').trim() : '';
+  const location = typeof body?.location === 'string' ? body.location.normalize('NFC').trim() : '';
+  const capacity = body?.capacity;
+  if (!name || name.length > 100 || !location || location.length > 120
+    || !Number.isSafeInteger(capacity) || capacity <= 0) {
+    throw new RequestError(400, 'invalid_room', 'Enter a name, a location, and a positive whole-number capacity.');
+  }
+  return { name, capacity, location };
+}
+
 async function readCredentials(request, registering = false) {
   const body = await readJson(request);
-  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const email = normalizeEmail(body?.email);
   const password = typeof body?.password === 'string' ? body.password : '';
 
-  if (email.length > 254 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email) || !password
-    || Buffer.byteLength(password, 'utf8') > 256) {
+  if (!email || !password || Buffer.byteLength(password, 'utf8') > 256) {
     throw new RequestError(400, 'invalid_credentials_input', 'Enter a valid email and a password of up to 256 UTF-8 bytes.');
   }
 

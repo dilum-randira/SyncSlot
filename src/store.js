@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
 import { migrate } from './migrations.js';
+import { createRoomStore } from './rooms.js';
 
 const rooms = [
   { id: 'lotus', name: 'Lotus Room', capacity: 6, location: 'Level 1' },
@@ -38,7 +39,7 @@ export async function openStore(databasePath) {
     throw error;
   }
 
-  const listRooms = database.prepare('SELECT id, name, capacity, location FROM rooms ORDER BY name');
+  const catalog = createRoomStore(database);
   const listSlots = database.prepare(`
     SELECT slots.id, room_id AS roomId, starts_at AS startsAt, ends_at AS endsAt,
       bookings.id IS NULL AS available
@@ -90,6 +91,7 @@ export async function openStore(databasePath) {
   `);
 
   return {
+    rooms: catalog,
     customers: createCustomerStore(database),
     history(customerId) {
       return bookingHistory.all(customerId);
@@ -103,7 +105,7 @@ export async function openStore(databasePath) {
     availability() {
       return {
         timeZone: 'Asia/Colombo',
-        rooms: listRooms.all(),
+        rooms: catalog.list(),
         slots: listSlots.all(new Date().toISOString()).map((slot) => ({
           ...slot,
           available: Boolean(slot.available),

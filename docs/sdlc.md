@@ -14,7 +14,8 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Account sessions | Customers can register, sign in and sign out. Expired sessions cannot view private history or book on an account’s behalf. | Implemented for local testing |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
-| Operator management | Operators can manage rooms and available slots with authorized access. | Planned |
+| Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
+| Operator scheduling | Operators can create and manage room availability while preserving existing reservations. | Planned |
 | Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
 
 ## Milestones
@@ -22,8 +23,8 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Dates (Asia/Colombo) | SDLC phase | Outcome |
 | --- | --- | --- |
 | 2–9 December 2026 | Requirements, design and initial implementation | Establish booking rules, merge a working reservation flow, and verify concurrent booking and retry behavior. |
-| 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, then define operator permissions and room scheduling rules. |
-| 24 December 2026–9 January 2027 | Implementation and integration | Add operator scheduling and inventory management using versioned database migrations. Confirm the target deployment topology. |
+| 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, add operator permissions and room editing, and define slot scheduling rules. |
+| 24 December 2026–9 January 2027 | Implementation and integration | Add operator slot scheduling and verify concurrent inventory and reservation changes. Confirm the target deployment topology. |
 | 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Evaluate sign-in throttling, email verification, and account recovery for public registration. |
 | 24 January–2 February 2027 | Release | Verify setup on a fresh checkout, run the acceptance suite and publish a working release with operational notes. |
 
@@ -36,6 +37,12 @@ SQLite supports the first single-host deployment. Evaluate PostgreSQL if indepen
 The account identity comes from a server-validated session, and the same booking insert saves the associated owner. Existing reservations have no account owner. Session cookies use HttpOnly and SameSite=Strict, with Secure enabled for HTTPS hosting. The database stores salted scrypt password hashes and a hash of each session token. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
 
 Cancellation updates an owned, upcoming booking in one database statement. The same write removes the booking from the active-slot index. The booking record and request key remain in history. Repeat cancellations return the first cancellation timestamp, and a replay after cancellation returns the cancelled receipt. Clients that send request keys must use a new key to rebook the slot.
+
+## Operator inventory
+
+New accounts receive the customer role. An administrator with local database access grants or revokes the operator role with the CLI. Operator APIs resolve the session and current role for each request, and room mutations check the role in the database write. Room names at the same location are unique under SQLite’s ASCII case comparison. The room ID stays stable when its details change. New rooms start without slots.
+
+Slot scheduling must preserve bookings already accepted for a room. Verify concurrent scheduling changes and booking requests before marking this milestone complete.
 
 ## Increment workflow
 

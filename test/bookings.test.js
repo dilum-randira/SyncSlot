@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 test('one slot has exactly one owner across two server processes', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
@@ -122,7 +123,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const version = upgraded.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 4);
+    assert.equal(version, 5);
     assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
     const booking = upgraded.prepare('SELECT customer_name, idempotency_key, customer_id, cancelled_at FROM bookings WHERE id = ?').get('legacy-booking');
     assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null, customer_id: null, cancelled_at: null });
@@ -361,6 +362,74 @@ test('concurrent cancellations release at most one replacement booking and prese
   } finally {
     database.close();
   }
+});
+
+test('operator grants and revocations govern room writes across servers', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const endpoint = '/api/operator/rooms';
+  const roomDetails = { name: '  Oak Room  ', location: 'Extension', capacity: 11 };
+  assert.equal((await requestJson(first.url, endpoint, 'GET')).status, 401);
+
+  const credentials = { email: 'editrooms@example.test', name: 'Room operator', password: 'a local test password', role: 'operator' };
+  const account = await requestJson(first.url, '/api/account', 'POST', credentials);
+  assert.equal(account.status, 201);
+  assert.equal(account.body.customer.role, 'customer');
+  const cookie = account.setCookie.split(';')[0];
+  assert.equal((await requestJson(second.url, endpoint, 'GET', undefined, cookie)).status, 403);
+  const denied = await requestJson(second.url, endpoint, 'POST', { ...roomDetails, role: 'operator' }, cookie, { 'X-Role': 'operator' });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.error, 'operator_required');
+
+  const cli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
+  const changeRole = (action) => promisify(execFile)(process.execPath, [cli, action, ' EDITROOMS@example.test '], {
+    env: { ...process.env, SYNCSLOT_DB: fixture.path },
+  });
+  await changeRole('grant');
+  const current = await requestJson(second.url, '/api/account', 'GET', undefined, cookie);
+  assert.equal(current.body.customer.role, 'operator');
+  const catalog = await requestJson(second.url, endpoint, 'GET', undefined, cookie);
+  assert.equal(catalog.status, 200);
+  assert.ok(catalog.body.rooms.some(({ id }) => id === 'lotus'));
+
+  const badCapacity = await requestJson(second.url, endpoint, 'POST', { ...roomDetails, capacity: -1 }, cookie);
+  assert.equal(badCapacity.status, 400);
+  const blockedOrigin = await requestJson(second.url, endpoint, 'POST', roomDetails, cookie, { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(blockedOrigin.status, 403);
+
+  const requests = await Promise.all(Array.from({ length: 12 }, (_, index) => (
+    requestJson(index % 2 ? second.url : first.url, endpoint, 'POST', {
+      ...roomDetails, name: index % 2 ? '  OAK ROOM  ' : roomDetails.name,
+    }, cookie)
+  )));
+  const successes = requests.filter(({ status }) => status === 201);
+  assert.equal(successes.length, 1);
+  assert.equal(requests.filter(({ status, body }) => status === 409 && body.error === 'room_exists').length, 11);
+  const created = successes[0].body.room;
+  assert.equal(created.name.trim().toLowerCase(), 'oak room');
+  assert.equal(created.capacity, 11);
+
+  const populated = await availability(first.url);
+  const occupied = populated.slots.find((slot) => slot.roomId === 'lotus' && isStableSlot(slot));
+  assert.equal((await reserve(first.url, occupied.id, 'Existing customer')).status, 201);
+  const edited = { name: 'Renamed Lotus', location: 'Level 1', capacity: 14 };
+  const update = await requestJson(second.url, `${endpoint}/lotus`, 'PUT', edited, cookie);
+  assert.equal(update.status, 200);
+  assert.deepEqual(update.body.room, { id: 'lotus', ...edited });
+  assert.equal((await requestJson(second.url, `${endpoint}/missing`, 'PUT', edited, cookie)).status, 404);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start();
+  const restored = await availability(restarted.url);
+  assert.deepEqual(restored.rooms.find(({ id }) => id === created.id), created);
+  assert.deepEqual(restored.rooms.find(({ id }) => id === 'lotus'), { id: 'lotus', ...edited });
+  assert.equal(restored.slots.find(({ id }) => id === occupied.id).available, false);
+
+  await changeRole('revoke');
+  const afterRevoke = await requestJson(restarted.url, `${endpoint}/lotus`, 'PUT', { ...edited, capacity: 100 }, cookie);
+  assert.equal(afterRevoke.status, 403);
+  assert.equal((await availability(restarted.url)).rooms.find(({ id }) => id === 'lotus').capacity, 14);
+  assert.equal((await requestJson(restarted.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
 
 async function registerCustomer(url, name) {

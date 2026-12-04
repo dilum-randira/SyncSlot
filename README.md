@@ -12,7 +12,7 @@ npm start
 
 Select an available time, enter a name and confirm. The app shows the reservation reference. If the connection drops before confirmation, use **Retry booking** in the same tab to recover the result. The first startup adds three demo rooms and the next seven calendar days of inventory in Sri Lanka Standard Time. Restarting refreshes the demo schedule and preserves existing reservations in `data/syncslot.sqlite`. The server applies database upgrades automatically at startup.
 
-Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Public account operation and operator controls are tracked in the [SDLC plan](docs/sdlc.md).
+Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Public account operation and slot scheduling are tracked in the [SDLC plan](docs/sdlc.md).
 
 ## Manage your bookings
 
@@ -22,13 +22,25 @@ Choose **Cancel booking** next to an upcoming reservation, then confirm. The can
 
 When upgrading a shared database from an earlier build, stop all SyncSlot processes using that file before starting the new build.
 
+## Manage rooms as an operator
+
+Create an account in **My bookings**, then grant it operator access from the machine hosting SyncSlot. Set `SYNCSLOT_DB` to the same database path used by the server if it uses a custom path.
+
+```sh
+npm run operator -- grant operator@example.com
+```
+
+Reload **My bookings** and open **Manage rooms** to add a room or edit its name, location, and capacity. Edits keep existing reservations associated with the room. New rooms start with an empty schedule until slot management is available.
+
+Use `npm run operator -- revoke operator@example.com` to remove access. The server checks the account’s current role, so changes take effect on existing sessions.
+
 ## Check the concurrency behavior
 
 ```sh
 npm test
 ```
 
-The suite starts two Node processes against one temporary database. It sends 30 HTTP requests for the same slot and verifies one HTTP 201, 29 HTTP 409 responses, and one stored booking after restart. It also verifies that 24 copies of one booking request produce one creation and 23 copies of the original confirmation. Additional checks cover the original schema upgrade, distinct slots, expired inventory, session rotation and expiry, booking history isolation, and concurrent cancellation and rebooking.
+The suite starts two Node processes against one temporary database. It sends 30 HTTP requests for the same slot and verifies one HTTP 201, 29 HTTP 409 responses, and one stored booking after restart. It also verifies that 24 copies of one booking request produce one creation and 23 copies of the original confirmation. Additional checks cover the original schema upgrade, distinct slots, expired inventory, session rotation and expiry, booking history isolation, concurrent cancellation and rebooking, and operator access and room edits.
 
 | Request | Behavior |
 | --- | --- |
@@ -40,6 +52,9 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `GET /api/account` | Reports the current account or a signed-out state. |
 | `POST /api/session` with `email` and `password` | Signs in and sets a session cookie. |
 | `DELETE /api/session` | Signs out and revokes the session. |
+| `GET /api/operator/rooms` | Lists rooms for a signed-in operator. |
+| `POST /api/operator/rooms` with `name`, `location`, and `capacity` | Adds a room. |
+| `PUT /api/operator/rooms/{id}` with the same fields | Updates the room and retains its ID. |
 
 ### Retry an API request
 
