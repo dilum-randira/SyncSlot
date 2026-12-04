@@ -86,9 +86,9 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         return sendJson(response, 200, { customer: session.customer });
       }
 
-      const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancel$/.exec(path);
+      const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancellation$/.exec(path);
       if (cancellation) {
-        if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+        if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
         requireSameOrigin(request);
         const customer = store.customers.current(sessionToken(request));
         if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to cancel your booking.');

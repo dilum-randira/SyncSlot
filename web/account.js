@@ -181,8 +181,8 @@ async function cancelBooking({ booking, action, badge }) {
   setCancellationPending(true);
   showStatus('Cancelling booking…');
   try {
-    const response = await fetch(`/api/bookings/${encodeURIComponent(booking.id)}/cancel`, {
-      method: 'POST',
+    const response = await fetch(`/api/bookings/${encodeURIComponent(booking.id)}/cancellation`, {
+      method: 'PUT',
       signal: AbortSignal.timeout(15_000),
     });
     if (response.status === 401) showSignedOut();

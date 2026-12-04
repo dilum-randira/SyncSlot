@@ -273,13 +273,15 @@ test('cancellation is limited to the owner of an upcoming booking', { timeout: 1
   const guest = await reserve(url, guestSlot.id, 'owner');
   for (const booking of [first, second, guest]) assert.equal(booking.status, 201);
 
-  const cancel = `/api/bookings/${first.body.id}/cancel`;
-  assert.equal((await requestJson(url, cancel, 'GET', undefined, owner)).status, 405);
-  assert.equal((await requestJson(url, cancel, 'POST')).status, 401);
-  assert.equal((await requestJson(url, cancel, 'POST', undefined, owner, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
-  const otherCustomer = await requestJson(url, cancel, 'POST', undefined, stranger);
-  const missing = await requestJson(url, '/api/bookings/00000000-0000-0000-0000-000000000000/cancel', 'POST', undefined, owner);
-  const guestAttempt = await requestJson(url, `/api/bookings/${guest.body.id}/cancel`, 'POST', undefined, owner);
+  const cancel = `/api/bookings/${first.body.id}/cancellation`;
+  const wrongMethod = await fetch(`${url}${cancel}`, { method: 'POST', headers: { Cookie: owner } });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get('Allow'), 'PUT');
+  assert.equal((await requestJson(url, cancel, 'PUT')).status, 401);
+  assert.equal((await requestJson(url, cancel, 'PUT', undefined, owner, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  const otherCustomer = await requestJson(url, cancel, 'PUT', undefined, stranger);
+  const missing = await requestJson(url, '/api/bookings/00000000-0000-0000-0000-000000000000/cancellation', 'PUT', undefined, owner);
+  const guestAttempt = await requestJson(url, `/api/bookings/${guest.body.id}/cancellation`, 'PUT', undefined, owner);
   for (const result of [otherCustomer, missing, guestAttempt]) {
     assert.equal(result.status, 404);
     assert.deepEqual(result.body, missing.body);
@@ -293,11 +295,11 @@ test('cancellation is limited to the owner of an upcoming booking', { timeout: 1
   } finally {
     database.close();
   }
-  const tooLate = await requestJson(url, `/api/bookings/${second.body.id}/cancel`, 'POST', undefined, owner);
+  const tooLate = await requestJson(url, `/api/bookings/${second.body.id}/cancellation`, 'PUT', undefined, owner);
   assert.equal(tooLate.status, 409);
   assert.equal(tooLate.body.error, 'booking_started');
 
-  const confirmed = await requestJson(url, cancel, 'POST', undefined, owner);
+  const confirmed = await requestJson(url, cancel, 'PUT', undefined, owner);
   assert.equal(confirmed.status, 200);
   assert.equal(confirmed.body.id, first.body.id);
   assert.ok(Number.isFinite(Date.parse(confirmed.body.cancelledAt)));
@@ -317,9 +319,9 @@ test('concurrent cancellations release at most one replacement booking and prese
   const headers = { 'Idempotency-Key': 'concurrent-cancellation-replay-001' };
   const original = await requestJson(first.url, '/api/bookings', 'POST', booking, cookie, headers);
   assert.equal(original.status, 201);
-  const cancelPath = `/api/bookings/${original.body.id}/cancel`;
+  const cancelPath = `/api/bookings/${original.body.id}/cancellation`;
   const cancellation = Promise.all(Array.from({ length: 12 }, (_, index) => (
-    requestJson(index % 2 ? second.url : first.url, cancelPath, 'POST', undefined, cookie)
+    requestJson(index % 2 ? second.url : first.url, cancelPath, 'PUT', undefined, cookie)
   )));
   const submit = async () => Promise.all(Array.from({ length: 24 }, (_, index) => (
     reserve(index % 2 ? first.url : second.url, slot.id, `New customer ${index}`)
@@ -346,7 +348,7 @@ test('concurrent cancellations release at most one replacement booking and prese
   const replay = await requestJson(restarted.url, '/api/bookings', 'POST', booking, cookie, headers);
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.body, { ...original.body, cancelledAt: cancellations[0].body.cancelledAt });
-  const repeatedCancel = await requestJson(restarted.url, cancelPath, 'POST', undefined, cookie);
+  const repeatedCancel = await requestJson(restarted.url, cancelPath, 'PUT', undefined, cookie);
   assert.deepEqual(repeatedCancel.body, cancellations[0].body);
   assert.equal((await availability(restarted.url)).slots.find(({ id }) => id === slot.id).available, false);
 
