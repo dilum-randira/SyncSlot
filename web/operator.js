@@ -28,6 +28,7 @@ async function loadRooms() {
     const data = await readResult(result);
     rooms = data.rooms;
     renderRooms();
+    if (selectedRoom) editRoom(rooms.find(({ id }) => id === selectedRoom.id), false);
     management.hidden = false;
     showStatus('');
   } catch (error) {
@@ -71,6 +72,7 @@ function editRoom(room, focus) {
 async function saveRoom(event) {
   event.preventDefault();
   setPending(true);
+  reload.hidden = true;
   showStatus('Saving room…');
   try {
     const endpoint = selectedRoom ? `/api/operator/rooms/${selectedRoom.id}` : '/api/operator/rooms';
@@ -85,11 +87,16 @@ async function saveRoom(event) {
     renderRooms();
     editRoom(room, false);
     showStatus(`${room.name} saved.`);
-    save.focus();
   } catch (error) {
-    showStatus(error.message, true);
+    if (!error.status || error.status >= 500) {
+      showStatus('The room save could not be confirmed. Reload rooms to check the result.', true);
+      reload.hidden = false;
+    } else {
+      showStatus(error.message, true);
+    }
   } finally {
     setPending(false);
+    if (!management.hidden) save.focus();
   }
 }
 
