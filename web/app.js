@@ -202,7 +202,11 @@ async function sendAttempt(attempt) {
       return;
     }
 
-    showMessage(`Booked ${roomName} for ${formatSlot(slot)}.`);
+    if (data.cancelledAt) {
+      showMessage(`The original booking for ${roomName} on ${formatSlot(slot)} was cancelled.`);
+    } else {
+      showMessage(`Booked ${roomName} for ${formatSlot(slot)}.`);
+    }
     bookingId.textContent = data.id;
     receipt.hidden = false;
     if (selectedSlot?.id === slot.id) setSelection(undefined);
