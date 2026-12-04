@@ -86,6 +86,36 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         return sendJson(response, 200, { customer: session.customer });
       }
 
+      const operatorRoom = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})$/.exec(path);
+      if (path === '/api/operator/rooms' || operatorRoom) {
+        const expectedMethod = operatorRoom ? 'PUT' : 'POST';
+        if (!operatorRoom && request.method === 'GET') {
+          requireOperator(store, request);
+          return sendJson(response, 200, { rooms: store.rooms.list() });
+        }
+        if (request.method !== expectedMethod) {
+          return methodNotAllowed(response, operatorRoom ? 'PUT' : 'GET, POST');
+        }
+
+        requireSameOrigin(request);
+        const operator = requireOperator(store, request);
+        const room = await readRoom(request);
+        try {
+          const saved = operatorRoom
+            ? store.rooms.update(operatorRoom[1], room, operator.id)
+            : store.rooms.create(room, operator.id);
+          if (saved) return sendJson(response, operatorRoom ? 200 : 201, { room: saved });
+
+          requireOperator(store, request);
+          throw new RequestError(404, 'room_not_found', 'This room was not found.');
+        } catch (error) {
+          if (error.code === 'ERR_SQLITE_ERROR' && error.errcode === 2067) {
+            throw new RequestError(409, 'room_exists', 'A room at this location already has that name.');
+          }
+          throw error;
+        }
+      }
+
       const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancellation$/.exec(path);
       if (cancellation) {
         if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
@@ -192,6 +222,25 @@ function requireSameOrigin(request) {
   if (site === 'cross-site' || site === 'same-site') {
     throw new RequestError(403, 'cross_origin_request', 'Submit this request from SyncSlot.');
   }
+}
+
+function requireOperator(store, request) {
+  const customer = store.customers.current(sessionToken(request));
+  if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to open room management.');
+  if (customer.role !== 'operator') throw new RequestError(403, 'operator_required', 'Room management requires operator access.');
+  return customer;
+}
+
+async function readRoom(request) {
+  const body = await readJson(request);
+  const name = typeof body?.name === 'string' ? body.name.normalize('NFC').trim() : '';
+  const location = typeof body?.location === 'string' ? body.location.normalize('NFC').trim() : '';
+  const capacity = body?.capacity;
+  if (!name || name.length > 100 || !location || location.length > 120
+    || !Number.isSafeInteger(capacity) || capacity <= 0) {
+    throw new RequestError(400, 'invalid_room', 'Enter a name, a location, and a positive whole-number capacity.');
+  }
+  return { name, capacity, location };
 }
 
 async function readCredentials(request, registering = false) {
