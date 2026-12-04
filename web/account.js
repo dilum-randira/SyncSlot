@@ -190,7 +190,7 @@ async function cancelBooking({ booking, action, badge }) {
 
     await readResponse(response);
     markCancellationResult(action, badge, 'Cancelled');
-    showStatus('Booking cancelled. The slot is available for booking again.');
+    showStatus('Booking cancelled.');
   } catch (error) {
     if (error.name === 'TimeoutError' || error instanceof TypeError) {
       showStatus('We couldn’t confirm your cancellation. You can safely try again.', true);
