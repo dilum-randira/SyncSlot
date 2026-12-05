@@ -109,7 +109,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   try {
     original.exec(originalSchema);
     original.prepare('INSERT INTO rooms VALUES (?, ?, ?, ?)').run('legacy', 'Original Room', 3, 'Level 0');
-    original.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run('legacy-slot', 'legacy', startsAt, endsAt);
+    original.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)').run('legacy-slot', 'legacy', startsAt, endsAt);
     original.prepare('INSERT INTO bookings VALUES (?, ?, ?, ?)').run('legacy-booking', 'legacy-slot', 'Original customer', startsAt);
   } finally {
     original.close();
@@ -123,7 +123,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const version = upgraded.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 5);
+    assert.equal(version, 6);
     assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
     const booking = upgraded.prepare('SELECT customer_name, idempotency_key, customer_id, cancelled_at FROM bookings WHERE id = ?').get('legacy-booking');
     assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null, customer_id: null, cancelled_at: null });
@@ -155,7 +155,7 @@ test('booking requests return clear validation and stale inventory responses', {
 
   const database = new DatabaseSync(fixture.path);
   try {
-    database.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)')
+    database.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)')
       .run('elapsed', 'lotus', '2000-01-01T00:00:00.000Z', '2000-01-01T01:00:00.000Z');
   } finally {
     database.close();
@@ -381,11 +381,7 @@ test('operator grants and revocations govern room writes across servers', { time
   assert.equal(denied.status, 403);
   assert.equal(denied.body.error, 'operator_required');
 
-  const cli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
-  const changeRole = (action) => promisify(execFile)(process.execPath, [cli, action, ' EDITROOMS@example.test '], {
-    env: { ...process.env, SYNCSLOT_DB: fixture.path },
-  });
-  await changeRole('grant');
+  await setOperatorRole(fixture, 'grant', ' EDITROOMS@example.test ');
   const current = await requestJson(second.url, '/api/account', 'GET', undefined, cookie);
   assert.equal(current.body.customer.role, 'operator');
   const catalog = await requestJson(second.url, endpoint, 'GET', undefined, cookie);
@@ -425,12 +421,130 @@ test('operator grants and revocations govern room writes across servers', { time
   assert.deepEqual(restored.rooms.find(({ id }) => id === 'lotus'), { id: 'lotus', ...edited });
   assert.equal(restored.slots.find(({ id }) => id === occupied.id).available, false);
 
-  await changeRole('revoke');
+  await setOperatorRole(fixture, 'revoke', 'editrooms@example.test');
   const afterRevoke = await requestJson(restarted.url, `${endpoint}/lotus`, 'PUT', { ...edited, capacity: 100 }, cookie);
   assert.equal(afterRevoke.status, 403);
   assert.equal((await availability(restarted.url)).rooms.find(({ id }) => id === 'lotus').capacity, 14);
   assert.equal((await requestJson(restarted.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
+
+test('operators can publish non-overlapping time slots and reopen withdrawn inventory', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'scheduler');
+  const demoEndpoint = '/api/operator/rooms/lotus/slots';
+  assert.equal((await requestJson(first.url, demoEndpoint, 'GET')).status, 401);
+  assert.equal((await requestJson(first.url, demoEndpoint, 'GET', undefined, cookie)).status, 403);
+  await setOperatorRole(fixture, 'grant', 'scheduler@example.test');
+  const room = await requestJson(first.url, '/api/operator/rooms', 'POST',
+    { name: 'Scheduling room', location: 'West Wing', capacity: 9 }, cookie);
+  assert.equal(room.status, 201);
+  const endpoint = `/api/operator/rooms/${room.body.room.id}/slots`;
+  const listed = await requestJson(second.url, endpoint, 'GET', undefined, cookie);
+  assert.deepEqual(listed.body, { room: room.body.room, slots: [] });
+
+  const startsAt = scheduleStart();
+  assert.equal((await requestJson(first.url, endpoint, 'POST', { startsAt: '2099-02-30T00:00:00.000Z' }, cookie)).status, 400);
+  const elapsed = await requestJson(first.url, endpoint, 'POST', { startsAt: '2000-01-01T00:00:00.000Z' }, cookie);
+  assert.equal(elapsed.body.error, 'slot_elapsed');
+  const denied = await requestJson(first.url, endpoint, 'POST', { startsAt }, cookie, { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(denied.status, 403);
+
+  const attempts = await Promise.all(Array.from({ length: 12 }, (_, index) => (
+    requestJson(index % 2 ? second.url : first.url, endpoint, 'POST', { startsAt: addMinutes(startsAt, index * 4) }, cookie)
+  )));
+  assert.equal(attempts.filter(({ status }) => status === 201).length, 1);
+  assert.equal(attempts.filter(({ status, body }) => status === 409 && body.error === 'slot_overlap').length, 11);
+  const original = attempts.find(({ status }) => status === 201).body.slot;
+  assert.equal(original.endsAt, addMinutes(original.startsAt, 60));
+  const adjacent = await requestJson(second.url, endpoint, 'POST', { startsAt: original.endsAt }, cookie);
+  assert.equal(adjacent.status, 201);
+
+  const crossRoom = await requestJson(first.url, demoEndpoint, 'PUT', { slotId: original.id, published: false }, cookie);
+  assert.equal(crossRoom.status, 404);
+  const closed = await requestJson(first.url, endpoint, 'PUT', { slotId: original.id, published: false }, cookie);
+  assert.equal(closed.status, 200);
+  const repeated = await requestJson(second.url, endpoint, 'PUT', { slotId: original.id, published: false }, cookie);
+  assert.deepEqual(repeated.body, closed.body);
+  assert.ok((await availability(second.url)).slots.every(({ id }) => id !== original.id));
+  const stale = await reserve(second.url, original.id, 'Customer with old availability');
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, 'slot_withdrawn');
+
+  const exact = await requestJson(first.url, endpoint, 'POST', { startsAt: original.startsAt }, cookie);
+  assert.equal(exact.status, 409);
+  const replacement = await requestJson(first.url, endpoint, 'POST', { startsAt: addMinutes(original.startsAt, -10) }, cookie);
+  assert.equal(replacement.status, 201);
+  const blocked = await requestJson(second.url, endpoint, 'PUT', { slotId: original.id, published: true }, cookie);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.error, 'slot_overlap');
+  assert.equal((await requestJson(second.url, endpoint, 'PUT', { slotId: replacement.body.slot.id, published: false }, cookie)).status, 200);
+  const reopened = await requestJson(first.url, endpoint, 'PUT', { slotId: original.id, published: true }, cookie);
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.body.slot.withdrawnAt, null);
+  assert.equal((await availability(second.url)).slots.find(({ id }) => id === original.id).available, true);
+});
+
+test('booking and withdrawal races can never leave a withdrawn slot booked', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'inventoryoperator');
+  await setOperatorRole(fixture, 'grant', 'inventoryoperator@example.test');
+  const created = await requestJson(first.url, '/api/operator/rooms', 'POST',
+    { name: 'Race room', location: 'East Wing', capacity: 6 }, cookie);
+  assert.equal(created.status, 201);
+  const roomId = created.body.room.id;
+  const endpoint = `/api/operator/rooms/${roomId}/slots`;
+  const start = scheduleStart();
+  const fixtures = [];
+
+  for (let index = 0; index < 12; index++) {
+    const result = await requestJson(first.url, endpoint, 'POST', { startsAt: addMinutes(start, 60 * index) }, cookie);
+    assert.equal(result.status, 201);
+    fixtures.push(result.body.slot);
+  }
+  const outcomes = await Promise.all(fixtures.map(async (slot, index) => {
+    const book = () => reserve(second.url, slot.id, 'Booking race customer');
+    const close = () => requestJson(first.url, endpoint, 'PUT', { slotId: slot.id, published: false }, cookie);
+    const [booking, closure] = index % 2
+      ? await Promise.all([book(), close()])
+      : await Promise.all([close(), book()]).then(([closure, booking]) => [booking, closure]);
+    if (booking.status === 201) {
+      assert.equal(closure.status, 409);
+      assert.equal(closure.body.error, 'slot_booked');
+      return { id: slot.id, booked: true };
+    }
+    assert.equal(booking.status, 409);
+    assert.equal(booking.body.error, 'slot_withdrawn');
+    assert.equal(closure.status, 200);
+    return { id: slot.id, booked: false };
+  }));
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start();
+  const schedule = await requestJson(restarted.url, endpoint, 'GET', undefined, cookie);
+  assert.equal(schedule.status, 200);
+  for (const result of outcomes) {
+    const slot = schedule.body.slots.find(({ id }) => id === result.id);
+    assert.equal(slot.booked, result.booked);
+    assert.equal(slot.withdrawnAt === null, result.booked);
+  }
+});
+
+function scheduleStart() {
+  return new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 86_400_000).toISOString();
+}
+
+function addMinutes(date, minutes) {
+  return new Date(Date.parse(date) + minutes * 60_000).toISOString();
+}
+
+async function setOperatorRole(fixture, action, email) {
+  const cli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
+  await promisify(execFile)(process.execPath, [cli, action, email], {
+    env: { ...process.env, SYNCSLOT_DB: fixture.path },
+  });
+}
 
 async function registerCustomer(url, name) {
   const account = await requestJson(url, '/api/account', 'POST',

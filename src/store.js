@@ -6,6 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
 import { migrate } from './migrations.js';
 import { createRoomStore } from './rooms.js';
+import { createScheduleStore, sqliteNow } from './scheduling.js';
 
 const rooms = [
   { id: 'lotus', name: 'Lotus Room', capacity: 6, location: 'Level 1' },
@@ -13,7 +14,6 @@ const rooms = [
   { id: 'harbour', name: 'Harbour Room', capacity: 4, location: 'Level 2' },
 ];
 const openingHours = ['09:00', '10:30', '13:00', '14:30', '16:00'];
-const sqliteNow = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const localCalendar = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Colombo',
   year: 'numeric',
@@ -45,13 +45,13 @@ export async function openStore(databasePath) {
       bookings.id IS NULL AS available
     FROM slots
     LEFT JOIN bookings ON bookings.slot_id = slots.id AND bookings.cancelled_at IS NULL
-    WHERE slots.starts_at > ?
+    WHERE slots.starts_at > ? AND slots.withdrawn_at IS NULL
     ORDER BY slots.starts_at, room_id
   `);
-  const readSlot = database.prepare('SELECT starts_at FROM slots WHERE id = ?');
+  const readSlot = database.prepare('SELECT starts_at, withdrawn_at FROM slots WHERE id = ?');
   const insertBooking = database.prepare(`
     INSERT INTO bookings (id, slot_id, customer_name, created_at, idempotency_key, customer_id)
-    SELECT ?, id, ?, ${sqliteNow}, ?, ? FROM slots WHERE id = ? AND starts_at > ${sqliteNow}
+    SELECT ?, id, ?, ${sqliteNow}, ?, ? FROM slots WHERE id = ? AND starts_at > ${sqliteNow} AND withdrawn_at IS NULL
     ON CONFLICT(slot_id) WHERE cancelled_at IS NULL DO NOTHING
     ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
     RETURNING id, slot_id AS slotId, created_at AS createdAt
@@ -92,6 +92,7 @@ export async function openStore(databasePath) {
 
   return {
     rooms: catalog,
+    schedule: createScheduleStore(database),
     customers: createCustomerStore(database),
     history(customerId) {
       return bookingHistory.all(customerId);
@@ -129,6 +130,7 @@ export async function openStore(databasePath) {
       const slot = readSlot.get(slotId);
       if (!slot) return { reason: 'slot_not_found' };
       if (slot.starts_at <= new Date().toISOString()) return { reason: 'slot_elapsed' };
+      if (slot.withdrawn_at) return { reason: 'slot_withdrawn' };
       return { reason: 'slot_taken' };
     },
     close() {
@@ -158,7 +160,14 @@ async function enableWriteAheadLog(database) {
 
 function seedInventory(database) {
   const insertRoom = database.prepare('INSERT OR IGNORE INTO rooms VALUES (?, ?, ?, ?)');
-  const insertSlot = database.prepare('INSERT OR IGNORE INTO slots VALUES (?, ?, ?, ?)');
+  const insertSlot = database.prepare(`
+    INSERT OR IGNORE INTO slots (id, room_id, starts_at, ends_at)
+    SELECT ?, ?, ?, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM slots
+      WHERE room_id = ? AND withdrawn_at IS NULL AND starts_at < ? AND ends_at > ?
+    )
+  `);
   const today = new Date();
 
   database.exec('BEGIN IMMEDIATE');
@@ -173,7 +182,9 @@ function seedInventory(database) {
         for (const hour of openingHours) {
           const start = new Date(`${day}T${hour}:00+05:30`);
           const end = new Date(start.getTime() + 60 * 60 * 1000);
-          insertSlot.run(`${room.id}-${day}-${hour}`, room.id, start.toISOString(), end.toISOString());
+          const startsAt = start.toISOString();
+          const endsAt = end.toISOString();
+          insertSlot.run(`${room.id}-${day}-${hour}`, room.id, startsAt, endsAt, room.id, endsAt, startsAt);
         }
       }
     }

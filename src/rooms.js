@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 export function createRoomStore(database) {
+  const byId = database.prepare('SELECT id, name, capacity, location FROM rooms WHERE id = ?');
   const list = database.prepare('SELECT id, name, capacity, location FROM rooms ORDER BY name, location, id');
   const create = database.prepare(`
     INSERT INTO rooms (id, name, capacity, location)
@@ -16,6 +17,7 @@ export function createRoomStore(database) {
 
   return {
     list: () => list.all(),
+    get: (id) => byId.get(id),
     create({ name, capacity, location }, operatorId) {
       return create.get(randomUUID(), name, capacity, location, operatorId);
     },

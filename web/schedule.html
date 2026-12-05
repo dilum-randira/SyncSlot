@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Room schedule · SyncSlot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/schedule.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
+      <nav aria-label="Main navigation"><a class="header-link" href="/operator">Manage rooms</a></nav>
+    </div>
+  </header>
+  <main class="operator-page">
+    <div class="intro">
+      <h1 id="room-title">Room schedule</h1>
+      <p>Slots last one hour. All times are in Sri Lanka Standard Time.</p>
+    </div>
+    <p id="slot-status" class="notice" tabindex="-1" role="status">Loading schedule…</p>
+    <a id="slot-sign-in" class="text-button" href="/account" hidden>Sign in</a>
+    <button id="reload-schedule" class="secondary" type="button" hidden>Reload schedule</button>
+    <div id="slot-management" class="layout schedule-management" hidden>
+      <section class="panel" aria-labelledby="slot-form-title">
+        <h2 id="slot-form-title">Add a slot</h2>
+        <form id="slot-form" class="room-editor">
+          <label for="slot-date">Date</label>
+          <input id="slot-date" type="date" required>
+          <label for="slot-time">Start time</label>
+          <input id="slot-time" type="time" step="60" required>
+          <button class="primary" type="submit">Publish slot</button>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="slot-list-title">
+        <h2 id="slot-list-title">Upcoming slots</h2>
+        <p id="empty-schedule" class="account-note" hidden>No upcoming slots.</p>
+        <ul id="slot-list" class="booking-history"></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

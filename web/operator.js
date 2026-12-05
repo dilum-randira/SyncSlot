@@ -51,7 +51,15 @@ function renderRooms() {
     button.textContent = 'Edit';
     button.setAttribute('aria-label', `Edit ${room.name}, ${room.location}`);
     button.addEventListener('click', () => editRoom(room, true));
-    row.append(label, details, button);
+    const schedule = document.createElement('a');
+    schedule.href = `/operator/schedule?room=${encodeURIComponent(room.id)}`;
+    schedule.className = 'text-button';
+    schedule.textContent = 'Schedule';
+    schedule.setAttribute('aria-label', `Schedule for ${room.name}, ${room.location}`);
+    const actions = document.createElement('div');
+    actions.className = 'account-actions';
+    actions.append(button, schedule);
+    row.append(label, details, actions);
     return row;
   }));
   empty.hidden = rooms.length > 0;

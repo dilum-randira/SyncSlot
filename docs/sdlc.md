@@ -6,7 +6,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 
 | Area | Acceptance criterion | Status |
 | --- | --- | --- |
-| Availability | A customer can choose a room and see future slots with clear time zone and availability labels. | Implemented for demo inventory |
+| Availability | A customer can choose a room and see future slots with clear time zone and availability labels. | Implemented for demo and operator inventory |
 | Booking | A valid request receives a confirmation that survives a server restart. | Implemented |
 | Concurrency | Simultaneous requests for one slot produce exactly one booking and explicit conflict responses. Requests for different slots succeed independently. | Automated integration coverage |
 | Retries | Repeated delivery of one request returns the original confirmation without creating another booking. | API integration tests and browser recovery verified |
@@ -15,7 +15,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
-| Operator scheduling | Operators can create and manage room availability while preserving existing reservations. | Planned |
+| Operator scheduling | Operators can publish, withdraw and reopen upcoming slots. Overlapping published slots and withdrawal of booked inventory are rejected. | API integration tests and browser flow verified |
 | Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
 
 ## Milestones
@@ -24,7 +24,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | --- | --- | --- |
 | 2–9 December 2026 | Requirements, design and initial implementation | Establish booking rules, merge a working reservation flow, and verify concurrent booking and retry behavior. |
 | 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, add operator permissions and room editing, and define slot scheduling rules. |
-| 24 December 2026–9 January 2027 | Implementation and integration | Add operator slot scheduling and verify concurrent inventory and reservation changes. Confirm the target deployment topology. |
+| 24 December 2026–9 January 2027 | Implementation and integration | Extend scheduling for repeated dates and verify the deployment setup with operator-managed inventory. |
 | 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Evaluate sign-in throttling, email verification, and account recovery for public registration. |
 | 24 January–2 February 2027 | Release | Verify setup on a fresh checkout, run the acceptance suite and publish a working release with operational notes. |
 
@@ -42,7 +42,7 @@ Cancellation updates an owned, upcoming booking in one database statement. The s
 
 New accounts receive the customer role. An administrator with local database access grants or revokes the operator role with the CLI. Operator APIs resolve the session and current role for each request, and room mutations check the role in the database write. Room names at the same location are unique under SQLite’s ASCII case comparison. The room ID stays stable when its details change. New rooms start without slots.
 
-Slot scheduling must preserve bookings already accepted for a room. Verify concurrent scheduling changes and booking requests before marking this milestone complete.
+Operators publish fixed one-hour slots. A SQLite trigger rejects intervals that overlap another published slot in the same room. Adjacent intervals are allowed. An operator can withdraw an upcoming slot while it has no active booking. The booking statement only claims published slots. A booking and a withdrawal therefore compete for the same inventory under SQLite’s write lock. Reopening checks the schedule again, and historical references retain the original slot ID.
 
 ## Increment workflow
 
