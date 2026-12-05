@@ -6,6 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
 import { migrate } from './migrations.js';
 import { createRoomStore } from './rooms.js';
+import { createScheduleStore, sqliteNow } from './scheduling.js';
 
 const rooms = [
   { id: 'lotus', name: 'Lotus Room', capacity: 6, location: 'Level 1' },
@@ -13,7 +14,6 @@ const rooms = [
   { id: 'harbour', name: 'Harbour Room', capacity: 4, location: 'Level 2' },
 ];
 const openingHours = ['09:00', '10:30', '13:00', '14:30', '16:00'];
-const sqliteNow = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const localCalendar = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Colombo',
   year: 'numeric',
@@ -92,6 +92,7 @@ export async function openStore(databasePath) {
 
   return {
     rooms: catalog,
+    schedule: createScheduleStore(database),
     customers: createCustomerStore(database),
     history(customerId) {
       return bookingHistory.all(customerId);
