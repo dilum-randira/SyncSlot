@@ -104,7 +104,8 @@ async function requestSchedule(method = 'GET', payload) {
   });
   const data = await response.json();
   if (!response.ok) {
-    if ([401, 403, 404].includes(response.status) && method === 'GET' || [401, 403].includes(response.status)) {
+    const accessDenied = response.status === 401 || response.status === 403;
+    if (accessDenied || (method === 'GET' && response.status === 404)) {
       management.hidden = true;
       signIn.hidden = response.status !== 401;
       reload.hidden = !signIn.hidden;
