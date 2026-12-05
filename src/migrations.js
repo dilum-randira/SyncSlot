@@ -76,6 +76,31 @@ const migrations = [
       CHECK (role IN ('customer', 'operator'));
     CREATE UNIQUE INDEX rooms_by_name_and_location ON rooms(name COLLATE NOCASE, location COLLATE NOCASE);
   `,
+  `
+    ALTER TABLE slots ADD COLUMN withdrawn_at TEXT;
+
+    CREATE TRIGGER slots_reject_published_overlap_insert
+    BEFORE INSERT ON slots
+    WHEN NEW.withdrawn_at IS NULL AND EXISTS (
+      SELECT 1 FROM slots
+      WHERE room_id = NEW.room_id AND withdrawn_at IS NULL
+        AND starts_at < NEW.ends_at AND ends_at > NEW.starts_at
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'slot_overlap');
+    END;
+
+    CREATE TRIGGER slots_reject_published_overlap_update
+    BEFORE UPDATE OF room_id, starts_at, ends_at, withdrawn_at ON slots
+    WHEN NEW.withdrawn_at IS NULL AND EXISTS (
+      SELECT 1 FROM slots
+      WHERE room_id = NEW.room_id AND id <> OLD.id AND withdrawn_at IS NULL
+        AND starts_at < NEW.ends_at AND ends_at > NEW.starts_at
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'slot_overlap');
+    END;
+  `,
 ];
 
 export function migrate(database) {

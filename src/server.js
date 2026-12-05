@@ -19,6 +19,7 @@ const bookingErrors = {
   slot_not_found: [404, 'This slot does not exist.'],
   slot_elapsed: [409, 'This slot has already started. Choose a later time.'],
   slot_taken: [409, 'Someone just booked this slot. Choose another time.'],
+  slot_withdrawn: [409, 'This time is no longer available. Choose another slot.'],
   idempotency_key_reused: [409, 'This booking key belongs to a different request.'],
   booking_not_found: [404, 'This booking was not found.'],
   booking_started: [409, 'This booking has already started and can’t be cancelled.'],

@@ -109,7 +109,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   try {
     original.exec(originalSchema);
     original.prepare('INSERT INTO rooms VALUES (?, ?, ?, ?)').run('legacy', 'Original Room', 3, 'Level 0');
-    original.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run('legacy-slot', 'legacy', startsAt, endsAt);
+    original.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)').run('legacy-slot', 'legacy', startsAt, endsAt);
     original.prepare('INSERT INTO bookings VALUES (?, ?, ?, ?)').run('legacy-booking', 'legacy-slot', 'Original customer', startsAt);
   } finally {
     original.close();
@@ -123,7 +123,7 @@ test('concurrent startup upgrades an original database without losing bookings',
   const upgraded = new DatabaseSync(fixture.path, { readOnly: true });
   try {
     const version = upgraded.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 5);
+    assert.equal(version, 6);
     assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
     const booking = upgraded.prepare('SELECT customer_name, idempotency_key, customer_id, cancelled_at FROM bookings WHERE id = ?').get('legacy-booking');
     assert.deepEqual({ ...booking }, { customer_name: 'Original customer', idempotency_key: null, customer_id: null, cancelled_at: null });
@@ -155,7 +155,7 @@ test('booking requests return clear validation and stale inventory responses', {
 
   const database = new DatabaseSync(fixture.path);
   try {
-    database.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)')
+    database.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)')
       .run('elapsed', 'lotus', '2000-01-01T00:00:00.000Z', '2000-01-01T01:00:00.000Z');
   } finally {
     database.close();
