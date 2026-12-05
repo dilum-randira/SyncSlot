@@ -25,6 +25,15 @@ const bookingErrors = {
   booking_started: [409, 'This booking has already started and can’t be cancelled.'],
 };
 
+const scheduleErrors = {
+  slot_elapsed: [409, 'Choose a time that has not started.'],
+  slot_not_found: [404, 'This slot was not found in the room.'],
+  slot_overlap: [409, 'This time overlaps a published slot or already has a saved start time.'],
+  slot_booked: [409, 'A booked slot cannot be withdrawn.'],
+  slot_state_changed: [409, 'The slot changed. Reload the schedule and try again.'],
+  operator_required: [403, 'Room management requires operator access.'],
+};
+
 const sessionCookieName = 'syncslot_session';
 
 const headers = {
@@ -87,6 +96,37 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
         return sendJson(response, 200, { customer: session.customer });
+      }
+
+      const operatorSchedule = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})\/slots$/.exec(path);
+      if (operatorSchedule) {
+        if (!['GET', 'POST', 'PUT'].includes(request.method)) return methodNotAllowed(response, 'GET, POST, PUT');
+        requireOperator(store, request);
+        const roomId = operatorSchedule[1];
+        const room = store.rooms.get(roomId);
+        if (!room) throw new RequestError(404, 'room_not_found', 'This room was not found.');
+        if (request.method === 'GET') {
+          return sendJson(response, 200, { room, slots: store.schedule.list(roomId) });
+        }
+
+        requireSameOrigin(request);
+        const body = await readJson(request);
+        const operator = requireOperator(store, request);
+        let result;
+        if (request.method === 'POST') {
+          const { startsAt, endsAt } = readSlotTimes(body);
+          result = store.schedule.create(roomId, startsAt, endsAt, operator.id);
+        } else {
+          const { slotId, published } = body ?? {};
+          if (typeof slotId !== 'string' || !slotId || slotId.length > 100 || typeof published !== 'boolean') {
+            throw new RequestError(400, 'invalid_slot', 'Choose a slot and specify whether it is published.');
+          }
+          result = store.schedule.setPublished(roomId, slotId, published, operator.id);
+        }
+
+        if (result.slot) return sendJson(response, request.method === 'POST' ? 201 : 200, result);
+        const [status, message] = scheduleErrors[result.reason];
+        throw new RequestError(status, result.reason, message);
       }
 
       const operatorRoom = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})$/.exec(path);
@@ -232,6 +272,18 @@ function requireOperator(store, request) {
   if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to open room management.');
   if (customer.role !== 'operator') throw new RequestError(403, 'operator_required', 'Room management requires operator access.');
   return customer;
+}
+
+function readSlotTimes(body) {
+  const startsAt = body?.startsAt;
+  if (typeof startsAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(startsAt)) {
+    const start = new Date(startsAt);
+    if (Number.isFinite(start.getTime()) && start.toISOString() === startsAt) {
+      const endsAt = new Date(start.getTime() + 3_600_000).toISOString();
+      if (endsAt.length === 24) return { startsAt, endsAt };
+    }
+  }
+  throw new RequestError(400, 'invalid_slot_time', 'Enter a valid slot start time as a UTC timestamp on a whole minute.');
 }
 
 async function readRoom(request) {
