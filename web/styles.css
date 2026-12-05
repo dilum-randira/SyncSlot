@@ -215,3 +215,10 @@ input { width: 100%; min-height: 44px; }
 #new-room { margin: 0; }
 .room-editor { margin-top: 16px; }
 #operator-rooms .text-button { margin-top: 4px; }
+
+#slot-sign-in { display: inline-flex; align-items: center; }
+#empty-schedule { margin-top: 10px; }
+.schedule-management { grid-template-columns: minmax(240px, 1fr) minmax(0, 1.65fr); }
+@media (max-width: 820px) {
+  .schedule-management { grid-template-columns: minmax(0, 1fr); }
+}
