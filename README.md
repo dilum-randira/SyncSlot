@@ -12,7 +12,7 @@ npm start
 
 Select an available time, enter a name and confirm. The app shows the reservation reference. If the connection drops before confirmation, use **Retry booking** in the same tab to recover the result. The first startup adds three demo rooms and the next seven calendar days of inventory in Sri Lanka Standard Time. Restarting refreshes the demo schedule and preserves existing reservations in `data/syncslot.sqlite`. The server applies database upgrades automatically at startup.
 
-Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Public account operation and slot scheduling are tracked in the [SDLC plan](docs/sdlc.md).
+Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Public account operation and deployment readiness are tracked in the [SDLC plan](docs/sdlc.md).
 
 ## Manage your bookings
 
@@ -30,7 +30,9 @@ Create an account in **My bookings**, then grant it operator access from the mac
 npm run operator -- grant operator@example.com
 ```
 
-Reload **My bookings** and open **Manage rooms** to add a room or edit its name, location, and capacity. Edits keep existing reservations associated with the room. New rooms start with an empty schedule until slot management is available.
+Reload **My bookings** and open **Manage rooms** to add a room or edit its name, location, and capacity. Edits keep existing reservations associated with the room. New rooms start with an empty schedule.
+
+Open **Schedule** for a room to publish one-hour slots in Sri Lanka Standard Time. Choose **Withdraw** to remove an unbooked slot from customer availability. Choose **Reopen** to publish it again if the time is still free. Booked slots stay published. A withdrawn slot keeps its original start time, so reopening is the way to publish that exact start again.
 
 Use `npm run operator -- revoke operator@example.com` to remove access. The server checks the account’s current role, so changes take effect on existing sessions.
 
@@ -40,7 +42,7 @@ Use `npm run operator -- revoke operator@example.com` to remove access. The serv
 npm test
 ```
 
-The suite starts two Node processes against one temporary database. It sends 30 HTTP requests for the same slot and verifies one HTTP 201, 29 HTTP 409 responses, and one stored booking after restart. It also verifies that 24 copies of one booking request produce one creation and 23 copies of the original confirmation. Additional checks cover the original schema upgrade, distinct slots, expired inventory, session rotation and expiry, booking history isolation, concurrent cancellation and rebooking, and operator access and room edits.
+The suite starts two Node processes against one temporary database. It sends 30 HTTP requests for the same slot and verifies one HTTP 201, 29 HTTP 409 responses, and one stored booking after restart. It also verifies that 24 copies of one booking request produce one creation and 23 copies of the original confirmation. Additional checks cover the original schema upgrade, distinct slots, expired inventory, session rotation and expiry, booking history isolation, concurrent cancellation and rebooking, operator access and room edits, and competing schedule changes and bookings.
 
 | Request | Behavior |
 | --- | --- |
@@ -55,6 +57,9 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `GET /api/operator/rooms` | Lists rooms for a signed-in operator. |
 | `POST /api/operator/rooms` with `name`, `location`, and `capacity` | Adds a room. |
 | `PUT /api/operator/rooms/{id}` with the same fields | Updates the room and retains its ID. |
+| `GET /api/operator/rooms/{id}/slots` | Lists the room’s upcoming published, booked, and withdrawn slots. |
+| `POST /api/operator/rooms/{id}/slots` with `startsAt` | Publishes a one-hour slot. Send a whole-minute UTC timestamp such as `2027-01-15T04:30:00.000Z`. |
+| `PUT /api/operator/rooms/{id}/slots` with `slotId` and `published` | Withdraws or reopens a slot. Overlaps and withdrawal of a booked slot return HTTP 409. |
 
 ### Retry an API request
 
