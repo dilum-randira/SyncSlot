@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
+import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
@@ -98,6 +99,26 @@ export async function createApp(databasePath = resolve('data/syncslot.sqlite'), 
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
         return sendJson(response, 200, { customer: session.customer });
+      }
+
+      const operatorBatch = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})\/slots\/batch$/.exec(path);
+      if (operatorBatch) {
+        if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+        requireSameOrigin(request);
+        const body = await readJson(request);
+        const operator = requireOperator(store, request);
+        const roomId = operatorBatch[1];
+        if (!store.rooms.get(roomId)) throw new RequestError(404, 'room_not_found', 'This room was not found.');
+
+        const intervals = batchIntervals(body);
+        if (!intervals) {
+          throw new RequestError(400, 'invalid_slot_batch',
+            `Choose a range of up to ${maxBatchDays} calendar days and a valid start time. Include at least one selected day.`);
+        }
+        const result = store.schedule.createBatch(roomId, intervals, operator.id);
+        if (result.slots) return sendJson(response, result.created ? 201 : 200, result);
+        const [status, message] = scheduleErrors[result.reason];
+        return sendJson(response, status, { error: result.reason, message, startsAt: result.startsAt });
       }
 
       const operatorSchedule = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})\/slots$/.exec(path);
@@ -277,14 +298,8 @@ function requireOperator(store, request) {
 }
 
 function readSlotTimes(body) {
-  const startsAt = body?.startsAt;
-  if (typeof startsAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(startsAt)) {
-    const start = new Date(startsAt);
-    if (Number.isFinite(start.getTime()) && start.toISOString() === startsAt) {
-      const endsAt = new Date(start.getTime() + 3_600_000).toISOString();
-      if (endsAt.length === 24) return { startsAt, endsAt };
-    }
-  }
+  const interval = slotInterval(body?.startsAt);
+  if (interval) return interval;
   throw new RequestError(400, 'invalid_slot_time', 'Enter a valid slot start time as a UTC timestamp on a whole minute.');
 }
 

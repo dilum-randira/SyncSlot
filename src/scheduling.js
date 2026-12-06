@@ -10,6 +10,9 @@ export function createScheduleStore(database) {
   const slotView = `SELECT ${slotFields}, ${activeBooking} AS booked FROM slots`;
   const list = database.prepare(`${slotView} WHERE room_id = ? AND starts_at > ${sqliteNow} ORDER BY starts_at`);
   const read = database.prepare(`${slotView} WHERE id = ? AND room_id = ?`);
+  const atStart = database.prepare(`${slotView} WHERE room_id = ? AND starts_at = ?`);
+  const hasOperator = database.prepare(`SELECT ${operatorCanWrite} AS allowed`);
+  const readNow = database.prepare(`SELECT ${sqliteNow} AS now`);
   const insert = database.prepare(`
     INSERT INTO slots (id, room_id, starts_at, ends_at)
     SELECT :id, :roomId, :startsAt, :endsAt
@@ -24,18 +27,50 @@ export function createScheduleStore(database) {
     RETURNING ${slotFields}
   `);
 
+  function create(roomId, startsAt, endsAt, operatorId) {
+    try {
+      const slot = insert.get({ id: randomUUID(), roomId, startsAt, endsAt, operatorId });
+      if (slot) return { slot: normalize(slot) };
+      return { reason: startsAt <= new Date().toISOString() ? 'slot_elapsed' : 'operator_required' };
+    } catch (error) {
+      if (scheduleConflict(error)) return { reason: 'slot_overlap' };
+      throw error;
+    }
+  }
+
   return {
     list(roomId) {
       return list.all(roomId).map(normalize);
     },
-    create(roomId, startsAt, endsAt, operatorId) {
+    create,
+    createBatch(roomId, intervals, operatorId) {
+      database.exec('BEGIN IMMEDIATE');
+      let committed = false;
       try {
-        const slot = insert.get({ id: randomUUID(), roomId, startsAt, endsAt, operatorId });
-        if (slot) return { slot: normalize(slot) };
-        return { reason: startsAt <= new Date().toISOString() ? 'slot_elapsed' : 'operator_required' };
-      } catch (error) {
-        if (scheduleConflict(error)) return { reason: 'slot_overlap' };
-        throw error;
+        if (!hasOperator.get({ operatorId }).allowed) return { reason: 'operator_required' };
+        const { now } = readNow.get();
+        const slots = [];
+        let created = 0;
+        for (const { startsAt, endsAt } of intervals) {
+          if (startsAt <= now) return { reason: 'slot_elapsed', startsAt };
+          const current = atStart.get(roomId, startsAt);
+          if (current) {
+            if (current.withdrawnAt || current.endsAt !== endsAt) return { reason: 'slot_overlap', startsAt };
+            slots.push(normalize(current));
+            continue;
+          }
+
+          const result = create(roomId, startsAt, endsAt, operatorId);
+          if (!result.slot) return { reason: result.reason, startsAt };
+          slots.push(result.slot);
+          created++;
+        }
+
+        database.exec('COMMIT');
+        committed = true;
+        return { slots, created, existing: slots.length - created };
+      } finally {
+        if (!committed) database.exec('ROLLBACK');
       }
     },
     setPublished(roomId, id, published, operatorId) {

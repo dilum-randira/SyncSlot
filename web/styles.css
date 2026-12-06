@@ -222,3 +222,10 @@ input { width: 100%; min-height: 44px; }
 @media (max-width: 820px) {
   .schedule-management { grid-template-columns: minmax(0, 1fr); }
 }
+
+.batch-schedule { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--line); }
+.batch-schedule summary { color: var(--accent); cursor: pointer; font-weight: 700; }
+#batch-form { margin-top: 14px; }
+#batch-form .account-note { margin-bottom: 4px; }
+.batch-weekdays { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.batch-weekdays input { width: auto; min-height: auto; }
