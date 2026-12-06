@@ -531,6 +531,98 @@ test('booking and withdrawal races can never leave a withdrawn slot booked', { t
   }
 });
 
+test('a late batch conflict rolls back earlier dates and reports the conflicting start', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'batchrollback');
+  const { endpoint, interval } = await prepareBatchRoom(fixture, first.url, 'batchrollback', cookie);
+
+  const anonymous = await requestJson(first.url, `${endpoint}/batch`, 'POST', interval);
+  assert.equal(anonymous.status, 401);
+  const denied = await requestJson(first.url, `${endpoint}/batch`, 'POST', interval, cookie, { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(denied.status, 403);
+  const invalid = await requestJson(first.url, `${endpoint}/batch`, 'POST', { ...interval, startTime: '12:99' }, cookie);
+  assert.equal(invalid.status, 400);
+
+  const conflictAt = new Date(`${interval.endDate}T09:00:00+05:30`).toISOString();
+  const conflictingSlot = await requestJson(second.url, endpoint, 'POST', { startsAt: addMinutes(conflictAt, 30) }, cookie);
+  assert.equal(conflictingSlot.status, 201);
+  const batch = await requestJson(first.url, `${endpoint}/batch`, 'POST', interval, cookie);
+  assert.equal(batch.status, 409);
+  assert.equal(batch.body.error, 'slot_overlap');
+  assert.equal(batch.body.startsAt, conflictAt);
+  const afterFailure = await requestJson(second.url, endpoint, 'GET', undefined, cookie);
+  assert.deepEqual(afterFailure.body.slots, [conflictingSlot.body.slot]);
+
+  const withdrawn = await requestJson(second.url, endpoint, 'PUT', { slotId: conflictingSlot.body.slot.id, published: false }, cookie);
+  assert.equal(withdrawn.status, 200);
+  const retried = await requestJson(first.url, `${endpoint}/batch`, 'POST', interval, cookie);
+  assert.equal(retried.status, 201);
+  assert.equal(retried.body.created, 3);
+  assert.equal(retried.body.existing, 0);
+});
+
+test('concurrent slot batches reuse exact matches and preserve booking receipts', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'batchoperator');
+  const { endpoint, interval } = await prepareBatchRoom(fixture, first.url, 'batchoperator', cookie);
+  const submit = (url, body = interval) => requestJson(url, `${endpoint}/batch`, 'POST', body, cookie);
+
+  const results = await Promise.all(Array.from({ length: 10 }, (_, index) => submit(index % 2 ? first.url : second.url)));
+  const successes = results.filter(({ status }) => status === 201);
+  assert.equal(successes.length, 1);
+  const original = successes[0].body;
+  assert.equal(original.created, 3);
+  const repeats = results.filter(({ status }) => status === 200);
+  assert.equal(repeats.length, 9);
+  for (const repeat of repeats) {
+    assert.equal(repeat.body.created, 0);
+    assert.equal(repeat.body.existing, 3);
+    assert.deepEqual(repeat.body.slots, original.slots);
+  }
+
+  const confirmed = await reserve(first.url, original.slots[0].id, 'Existing customer', 'batch-existing-customer-key-00031');
+  assert.equal(confirmed.status, 201);
+  const retry = await submit(second.url);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body.slots[0], { ...original.slots[0], booked: true });
+
+  const withdraw = await requestJson(first.url, endpoint, 'PUT', { slotId: original.slots[1].id, published: false }, cookie);
+  assert.equal(withdraw.status, 200);
+  const hiddenMatch = await submit(second.url);
+  assert.equal(hiddenMatch.status, 409);
+  assert.equal(hiddenMatch.body.startsAt, original.slots[1].startsAt);
+
+  const later = { ...interval, startDate: advanceDate(interval.endDate, 2), endDate: advanceDate(interval.endDate, 4) };
+  const competitors = await Promise.all([submit(first.url, later), submit(second.url, { ...later, startTime: '09:30' })]);
+  assert.deepEqual(competitors.map(({ status }) => status).sort(), [201, 409]);
+  const winner = competitors.find(({ status }) => status === 201);
+  assert.equal(winner.body.created, 3);
+  assert.equal(competitors.find(({ status }) => status === 409).body.error, 'slot_overlap');
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start();
+  const recounted = await requestJson(restarted.url, endpoint, 'GET', undefined, cookie);
+  assert.equal(recounted.body.slots.length, 6);
+  const replay = await reserve(restarted.url, original.slots[0].id, 'Existing customer', 'batch-existing-customer-key-00031');
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, confirmed.body);
+});
+
+async function prepareBatchRoom(fixture, url, name, cookie) {
+  await setOperatorRole(fixture, 'grant', `${name}@example.test`);
+  const room = await requestJson(url, '/api/operator/rooms', 'POST', { name, location: 'Annex', capacity: 8 }, cookie);
+  assert.equal(room.status, 201);
+  const startDate = advanceDate(scheduleStart().slice(0, 10), 2);
+  const interval = { startDate, endDate: advanceDate(startDate, 2), startTime: '09:00' };
+  return { interval, endpoint: `/api/operator/rooms/${room.body.room.id}/slots` };
+}
+
+function advanceDate(date, days) {
+  return addMinutes(`${date}T00:00:00.000Z`, days * 1440).slice(0, 10);
+}
+
 function scheduleStart() {
   return new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 86_400_000).toISOString();
 }

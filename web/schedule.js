@@ -100,7 +100,8 @@ async function saveSlot(method, payload, path = endpoint) {
     slots = [...slots.filter(({ id }) => !ids.has(id)), ...saved];
     renderSlots();
     if (result.slots) {
-      showStatus(`${result.created} new slots published. ${result.existing} already published.`);
+      const unit = result.created === 1 ? 'slot' : 'slots';
+      showStatus(`${result.created} new ${unit} published. ${result.existing} already published.`);
     } else {
       if (method === 'POST') form.reset();
       showStatus(result.slot.withdrawnAt ? 'Slot withdrawn.' : 'Slot published.');
@@ -110,7 +111,7 @@ async function saveSlot(method, payload, path = endpoint) {
       showStatus('The change could not be confirmed. Reload the schedule to check the result.', true);
     } else if (error.startsAt) {
       const start = new Date(error.startsAt);
-      showStatus(`No slots were published. ${dateFormat.format(start)} at ${timeFormat.format(start)}: ${error.message}`, true);
+      showStatus(`No slots were published. Check ${dateFormat.format(start)} at ${timeFormat.format(start)}. ${error.message}`, true);
     } else {
       showStatus(error.message, true);
     }
