@@ -34,6 +34,8 @@ Reload **My bookings** and open **Manage rooms** to add a room or edit its name,
 
 Open **Schedule** for a room to publish one-hour slots in Sri Lanka Standard Time. Choose **Withdraw** to remove an unbooked slot from customer availability. Choose **Reopen** to publish it again if the time is still free. Booked slots stay published. A withdrawn slot keeps its original start time, so reopening is the way to publish that exact start again.
 
+Use **Publish across dates** to repeat the same start time across an inclusive range of up to 31 calendar days in Sri Lanka Standard Time. Select **Monday to Friday only** to skip weekends. Matching published slots are kept with their existing bookings. If a date conflicts with existing inventory, the entire batch is rolled back and the page shows the date to check.
+
 Use `npm run operator -- revoke operator@example.com` to remove access. The server checks the account’s current role, so changes take effect on existing sessions.
 
 ## Check the concurrency behavior
@@ -60,6 +62,7 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `GET /api/operator/rooms/{id}/slots` | Lists the room’s upcoming published, booked, and withdrawn slots. |
 | `POST /api/operator/rooms/{id}/slots` with `startsAt` | Publishes a one-hour slot. Send a whole-minute UTC timestamp such as `2027-01-15T04:30:00.000Z`. |
 | `PUT /api/operator/rooms/{id}/slots` with `slotId` and `published` | Withdraws or reopens a slot. Overlaps and withdrawal of a booked slot return HTTP 409. |
+| `POST /api/operator/rooms/{id}/slots/batch` with `startDate`, `endDate`, `startTime`, and optional `weekdaysOnly` | Publishes one-hour slots across local dates (`YYYY-MM-DD`) at a local `HH:mm` start. Returns the slots and created/existing counts. A conflict returns HTTP 409 with the first conflicting UTC start. |
 
 ### Retry an API request
 
