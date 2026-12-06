@@ -8,6 +8,11 @@ const management = document.querySelector('#slot-management');
 const form = document.querySelector('#slot-form');
 const dateField = document.querySelector('#slot-date');
 const timeField = document.querySelector('#slot-time');
+const batchForm = document.querySelector('#batch-form');
+const batchStart = document.querySelector('#batch-first-date');
+const batchEnd = document.querySelector('#batch-last-date');
+const batchTime = document.querySelector('#batch-time');
+const batchWeekdays = document.querySelector('#batch-weekdays');
 const slotList = document.querySelector('#slot-list');
 const empty = document.querySelector('#empty-schedule');
 const dateFormat = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium' });
@@ -23,6 +28,17 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   await saveSlot('POST', { startsAt: start.toISOString() });
+});
+
+batchStart.addEventListener('change', () => { batchEnd.min = batchStart.value; });
+batchForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await saveSlot('POST', {
+    startDate: batchStart.value,
+    endDate: batchEnd.value,
+    startTime: batchTime.value,
+    weekdaysOnly: batchWeekdays.checked,
+  }, `${endpoint}/batch`);
 });
 
 if (roomId) await loadSchedule();
@@ -74,18 +90,27 @@ function renderSlots() {
   empty.hidden = slots.length > 0;
 }
 
-async function saveSlot(method, payload) {
+async function saveSlot(method, payload, path = endpoint) {
   setPending(true);
-  showStatus('Saving slot…');
+  showStatus('Saving schedule…');
   try {
-    const { slot } = await requestSchedule(method, payload);
-    slots = [...slots.filter(({ id }) => id !== slot.id), slot];
+    const result = await requestSchedule(method, payload, path);
+    const saved = result.slots ?? [result.slot];
+    const ids = new Set(saved.map(({ id }) => id));
+    slots = [...slots.filter(({ id }) => !ids.has(id)), ...saved];
     renderSlots();
-    if (method === 'POST') form.reset();
-    showStatus(slot.withdrawnAt ? 'Slot withdrawn.' : 'Slot published.');
+    if (result.slots) {
+      showStatus(`${result.created} new slots published. ${result.existing} already published.`);
+    } else {
+      if (method === 'POST') form.reset();
+      showStatus(result.slot.withdrawnAt ? 'Slot withdrawn.' : 'Slot published.');
+    }
   } catch (error) {
     if (!error.status || error.status >= 500) {
       showStatus('The change could not be confirmed. Reload the schedule to check the result.', true);
+    } else if (error.startsAt) {
+      const start = new Date(error.startsAt);
+      showStatus(`No slots were published. ${dateFormat.format(start)} at ${timeFormat.format(start)}: ${error.message}`, true);
     } else {
       showStatus(error.message, true);
     }
@@ -95,8 +120,8 @@ async function saveSlot(method, payload) {
   }
 }
 
-async function requestSchedule(method = 'GET', payload) {
-  const response = await fetch(endpoint, {
+async function requestSchedule(method = 'GET', payload, path = endpoint) {
+  const response = await fetch(path, {
     method,
     headers: payload ? { 'Content-Type': 'application/json' } : undefined,
     body: JSON.stringify(payload),
@@ -110,14 +135,14 @@ async function requestSchedule(method = 'GET', payload) {
       signIn.hidden = response.status !== 401;
       reload.hidden = !signIn.hidden;
     }
-    throw Object.assign(new Error(data.message ?? 'The schedule could not be loaded.'), { status: response.status });
+    throw Object.assign(new Error(data.message ?? 'The schedule could not be loaded.'), { status: response.status, startsAt: data.startsAt });
   }
   signIn.hidden = true;
   return data;
 }
 
 function setPending(pending) {
-  for (const control of [reload, ...form.elements, ...slotList.querySelectorAll('button')]) {
+  for (const control of [reload, ...form.elements, ...batchForm.elements, ...slotList.querySelectorAll('button')]) {
     control.disabled = pending;
   }
 }

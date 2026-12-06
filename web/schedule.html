@@ -32,6 +32,20 @@
           <input id="slot-time" type="time" step="60" required>
           <button class="primary" type="submit">Publish slot</button>
         </form>
+        <details class="batch-schedule">
+          <summary>Publish across dates</summary>
+          <form id="batch-form" aria-describedby="batch-help">
+            <p class="account-note" id="batch-help">Use the same start time on each selected date in a range of up to 31 days.</p>
+            <label for="batch-first-date">First date</label>
+            <input id="batch-first-date" type="date" required>
+            <label for="batch-last-date">Last date</label>
+            <input id="batch-last-date" type="date" required>
+            <label for="batch-time">Daily start time</label>
+            <input id="batch-time" type="time" step="60" required>
+            <label class="batch-weekdays"><input id="batch-weekdays" type="checkbox"> Monday to Friday only</label>
+            <button class="primary" type="submit">Publish date range</button>
+          </form>
+        </details>
       </section>
       <section class="panel" aria-labelledby="slot-list-title">
         <h2 id="slot-list-title">Upcoming slots</h2>
