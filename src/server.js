@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
+import { slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
 const staticFiles = new Map([
@@ -277,14 +278,8 @@ function requireOperator(store, request) {
 }
 
 function readSlotTimes(body) {
-  const startsAt = body?.startsAt;
-  if (typeof startsAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(startsAt)) {
-    const start = new Date(startsAt);
-    if (Number.isFinite(start.getTime()) && start.toISOString() === startsAt) {
-      const endsAt = new Date(start.getTime() + 3_600_000).toISOString();
-      if (endsAt.length === 24) return { startsAt, endsAt };
-    }
-  }
+  const interval = slotInterval(body?.startsAt);
+  if (interval) return interval;
   throw new RequestError(400, 'invalid_slot_time', 'Enter a valid slot start time as a UTC timestamp on a whole minute.');
 }
 
