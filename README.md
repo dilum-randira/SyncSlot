@@ -38,6 +38,10 @@ Use **Publish across dates** to repeat the same start time across an inclusive r
 
 Use `npm run operator -- revoke operator@example.com` to remove access. The server checks the account’s current role, so changes take effect on existing sessions.
 
+## Back up and recover the database
+
+Use `npm run db -- backup <new-file>` for an online snapshot and `npm run db -- restore <backup> <new-database>` to recover to a separate path. The [database recovery guide](docs/database-recovery.md) covers verification and switching a deployment to a recovered copy.
+
 ## Check the concurrency behavior
 
 ```sh
