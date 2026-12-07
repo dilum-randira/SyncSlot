@@ -7,6 +7,18 @@ export async function backupDatabase(source, destination) {
   return copyDatabase(source, destination);
 }
 
+export async function restoreDatabase(source, destination) {
+  return copyDatabase(source, destination, (path, { version }) => {
+    if (version < 3) return;
+    const copy = new DatabaseSync(path);
+    try {
+      copy.exec('DELETE FROM customer_sessions');
+    } finally {
+      copy.close();
+    }
+  });
+}
+
 async function copyDatabase(source, destination, prepareCopy) {
   const target = resolve(destination);
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
