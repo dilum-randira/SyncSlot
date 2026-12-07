@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -608,6 +608,67 @@ test('concurrent slot batches reuse exact matches and preserve booking receipts'
   const replay = await reserve(restarted.url, original.slots[0].id, 'Existing customer', 'batch-existing-customer-key-00031');
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.body, confirmed.body);
+});
+
+test('an online backup restores booking history and concurrency on an unused database', { timeout: 20_000 }, async (t) => {
+  const live = await createFixture(t);
+  const recovered = await createFixture(t);
+  const [first, second] = await Promise.all([live.start(), live.start()]);
+  const owner = 'backupoperator';
+  const cookie = await registerCustomer(first.url, owner);
+  await setOperatorRole(live, 'grant', `${owner}@example.test`);
+  const { slots } = await availability(first.url);
+  const [activeSlot, cancelledSlot, laterSlot, raceSlot, ...concurrentSlots] = slots.filter(isStableSlot);
+  const booking = { slotId: activeSlot.id, name: owner };
+  const retry = { 'Idempotency-Key': 'backup-recovery-booking-receipt-001' };
+  const active = await requestJson(first.url, '/api/bookings', 'POST', booking, cookie, retry);
+  const cancelled = await requestJson(second.url, '/api/bookings', 'POST', { slotId: cancelledSlot.id, name: owner }, cookie);
+  assert.equal(active.status, 201);
+  assert.equal(cancelled.status, 201);
+  const cancellation = await requestJson(second.url, `/api/bookings/${cancelled.body.id}/cancellation`, 'PUT', undefined, cookie);
+  assert.equal(cancellation.status, 200);
+  assert.ok((await stat(`${live.path}-wal`)).size > 0);
+
+  const script = fileURLToPath(new URL('../src/database-cli.js', import.meta.url));
+  const dbCommand = (...args) => promisify(execFile)(process.execPath, [script, ...args], {
+    env: { ...process.env, SYNCSLOT_DB: live.path },
+  });
+  const snapshot = join(dirname(live.path), 'backups', 'live.sqlite');
+  const [backup, writes] = await Promise.all([
+    dbCommand('backup', snapshot),
+    Promise.all(concurrentSlots.slice(0, 12).map((slot) => reserve(second.url, slot.id, 'Concurrent guest'))),
+  ]);
+  assert.match(backup.stdout, /Backup verified/);
+  assert.ok(writes.every(({ status }) => status === 201));
+  assert.match((await dbCommand('verify', snapshot)).stdout, /passed integrity and foreign key checks/);
+
+  const later = await requestJson(first.url, '/api/bookings', 'POST', { slotId: laterSlot.id, name: owner }, cookie);
+  assert.equal(later.status, 201);
+  assert.match((await dbCommand('restore', snapshot, recovered.path)).stdout, /Database restored/);
+  const [restored, replica] = await Promise.all([recovered.start(), recovered.start()]);
+  const expired = await requestJson(restored.url, '/api/bookings', 'GET', undefined, cookie);
+  assert.equal(expired.status, 401);
+  const login = await requestJson(restored.url, '/api/session', 'POST', {
+    email: `${owner}@example.test`, password: 'a long test password 1',
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.customer.role, 'operator');
+  const freshCookie = login.setCookie.split(';')[0];
+  const history = await requestJson(replica.url, '/api/bookings', 'GET', undefined, freshCookie);
+  assert.deepEqual(history.body.bookings.map(({ id, status }) => ({ id, status })).sort((a, b) => a.status.localeCompare(b.status)), [
+    { id: cancelled.body.id, status: 'cancelled' }, { id: active.body.id, status: 'upcoming' },
+  ]);
+  const replay = await requestJson(replica.url, '/api/bookings', 'POST', booking, freshCookie, retry);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, active.body);
+  assert.equal((await availability(replica.url)).slots.find(({ id }) => id === laterSlot.id).available, true);
+
+  const contenders = await Promise.all(Array.from({ length: 20 }, (_, index) => (
+    reserve(index % 2 ? restored.url : replica.url, raceSlot.id, `Restored customer ${index}`)
+  )));
+  assert.equal(contenders.filter(({ status }) => status === 201).length, 1);
+  assert.equal(contenders.filter(({ status, body }) => status === 409 && body.error === 'slot_taken').length, 19);
+  assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
 
 async function prepareBatchRoom(fixture, url, name, cookie) {
