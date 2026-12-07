@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { verifyDatabase } from '../src/database-check.js';
+import { backupDatabase, restoreDatabase } from '../src/database-copy.js';
+import { schemaVersion } from '../src/migrations.js';
+import { openStore } from '../src/store.js';
+
+test('concurrent backups preserve a single verified file and refuse old names and sidecars', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const source = join(directory, 'source.sqlite');
+  const store = await openStore(source);
+  store.close();
+  const target = join(directory, 'backups', 'copy.sqlite');
+
+  const attempts = await Promise.allSettled([backupDatabase(source, target), backupDatabase(source, target)]);
+  assert.equal(attempts.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(attempts.filter(({ status }) => status === 'rejected').length, 1);
+  assert.deepEqual(verifyDatabase(target), { version: schemaVersion });
+  if (process.platform !== 'win32') assert.equal((await stat(target)).mode & 0o777, 0o600);
+
+  const initial = await readFile(target);
+  await assert.rejects(restoreDatabase(source, target), /Destination already has a file/);
+  await assert.rejects(backupDatabase(source, source), /Destination already has a file/);
+  assert.deepEqual(await readFile(target), initial);
+
+  const unsafe = join(directory, 'backups', 'unused.sqlite');
+  await writeFile(`${unsafe}-wal`, 'Existing sidecar');
+  await assert.rejects(restoreDatabase(target, unsafe), /Destination already has a file/);
+  assert.deepEqual((await readdir(join(directory, 'backups'))).sort(), ['copy.sqlite', 'unused.sqlite-wal']);
+});
+
+test('invalid, unrelated and unsupported database files never publish a recovery target', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const target = join(directory, 'restored.sqlite');
+  const corrupt = join(directory, 'corrupt.sqlite');
+  await writeFile(corrupt, 'This file is not a database');
+  assert.throws(() => verifyDatabase(corrupt), /not a database/);
+  await assert.rejects(restoreDatabase(corrupt, target));
+
+  const unrelated = join(directory, 'unrelated.sqlite');
+  modifyDatabase(unrelated, 'CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+  assert.throws(() => verifyDatabase(unrelated), /expected SyncSlot rooms schema/);
+  await assert.rejects(restoreDatabase(unrelated, target), /expected SyncSlot rooms schema/);
+
+  const future = join(directory, 'future.sqlite');
+  const store = await openStore(future);
+  store.close();
+  modifyDatabase(future, `PRAGMA user_version = ${schemaVersion + 1}`);
+  assert.throws(() => verifyDatabase(future), /Unsupported SyncSlot database version/);
+  await assert.rejects(restoreDatabase(future, target), /Unsupported SyncSlot database version/);
+  const remaining = await readdir(directory);
+  assert.ok(remaining.every((name) => /^(corrupt|future|unrelated)\.sqlite(?:-wal|-shm)?$/.test(name)));
+});
+
+test('verification detects broken relationships and missing booking constraints', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, 'invalid-relationships.sqlite');
+  const store = await openStore(path);
+  store.close();
+
+  modifyDatabase(path, `
+    PRAGMA foreign_keys = OFF;
+    INSERT INTO bookings (id, slot_id, customer_name, created_at)
+      VALUES ('fixture', 'missing-slot', 'Fixture', '2026-01-01T00:00:00.000Z');
+  `);
+  assert.throws(() => verifyDatabase(path), /foreign key check failed/);
+  modifyDatabase(path, 'DELETE FROM bookings; DROP INDEX bookings_by_active_slot');
+  assert.throws(() => verifyDatabase(path), /missing the bookings_by_active_slot index/);
+});
+
+test('verified recovery copies from the original schema can migrate on startup', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const original = join(directory, 'original.sqlite');
+  const recovered = join(directory, 'recovered.sqlite');
+  const sql = await readFile(new URL('./fixtures/initial-schema.sql', import.meta.url), 'utf8');
+  modifyDatabase(original, sql);
+  assert.deepEqual(verifyDatabase(original), { version: 0 });
+  assert.deepEqual(await restoreDatabase(original, recovered), { version: 0 });
+  const store = await openStore(recovered);
+  store.close();
+  assert.deepEqual(verifyDatabase(recovered), { version: schemaVersion });
+});
+
+async function temporaryDirectory(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'syncslot-database-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function modifyDatabase(path, sql) {
+  const database = new DatabaseSync(path);
+  try {
+    database.exec(sql);
+  } finally {
+    database.close();
+  }
+}

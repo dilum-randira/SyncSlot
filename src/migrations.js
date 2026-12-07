@@ -103,15 +103,17 @@ const migrations = [
   `,
 ];
 
+export const schemaVersion = migrations.length;
+
 export function migrate(database) {
   database.exec('BEGIN IMMEDIATE');
   try {
     const { user_version: version } = database.prepare('PRAGMA user_version').get();
-    if (version < 0 || version > migrations.length) {
+    if (version < 0 || version > schemaVersion) {
       throw new Error(`Unsupported SyncSlot database version: ${version}`);
     }
 
-    for (let index = version; index < migrations.length; index++) {
+    for (let index = version; index < schemaVersion; index++) {
       database.exec(migrations[index]);
       database.exec(`PRAGMA user_version = ${index + 1}`);
     }

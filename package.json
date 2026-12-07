@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "operator": "node src/operator-cli.js"
+    "operator": "node src/operator-cli.js",
+    "db": "node src/database-cli.js"
   }
 }
