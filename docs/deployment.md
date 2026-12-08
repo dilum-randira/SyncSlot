@@ -1,0 +1,58 @@
+# Deploy SyncSlot on one host
+
+Use Node.js 24 or later and a writable local disk. Keep every SyncSlot process that serves one inventory on the same host and point each one to the same SQLite file. Run the application from the repository root.
+
+## Configure the service
+
+| Setting | Default | Deployment use |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | Bind to loopback when a reverse proxy runs on the same host. |
+| `PORT` | `3000` | Choose a port for each process. Use `0` to let the OS choose a port during local testing. |
+| `SYNCSLOT_DB` | `data/syncslot.sqlite` | Point the app and the database and operator commands to the same file. Prefer an absolute path for a service. |
+| `SYNCSLOT_DEMO_DATA` | `1` | Set to `0` for operator-managed inventory. Existing rooms, slots and bookings are retained when demo seeding is disabled. |
+| `SYNCSLOT_SECURE_COOKIES` | `0` | Set to `1` when users connect through HTTPS. Keep `0` for direct local HTTP testing. |
+
+For a local deployment check from a POSIX shell, run the process with a new database filename:
+
+```sh
+export SYNCSLOT_DB=data/operator.sqlite
+export SYNCSLOT_DEMO_DATA=0
+export HOST=127.0.0.1
+export PORT=3001
+node src/server.js
+```
+
+For PowerShell:
+
+```powershell
+$env:SYNCSLOT_DB = 'data/operator.sqlite'
+$env:SYNCSLOT_DEMO_DATA = '0'
+$env:HOST = '127.0.0.1'
+$env:PORT = '3001'
+node src/server.js
+```
+
+For a TLS-terminating reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` in the service environment and direct users to the proxy’s HTTPS URL.
+
+## Verify the running service
+
+From a second terminal, check the liveness and readiness routes:
+
+```sh
+curl -fsS http://127.0.0.1:3001/healthz
+curl -fsS http://127.0.0.1:3001/readyz
+```
+
+Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite schema version and reads the room, slot and booking tables. It returns HTTP 503 if those checks fail. The automated suite separately tests reservation writes.
+
+Open `http://127.0.0.1:3001/account`, register an account, then run the operator grant command from the same repository in the second terminal. Set `SYNCSLOT_DB` in that terminal to the same path used by the service.
+
+```sh
+npm run operator -- grant operator@example.com
+```
+
+Replace `operator@example.com` with the registered address. Add a room, publish a slot and confirm a booking. Restart using the same database and check the booking in **My bookings**.
+
+## Stop or upgrade
+
+Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)

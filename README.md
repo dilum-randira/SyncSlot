@@ -12,7 +12,7 @@ npm start
 
 Select an available time, enter a name and confirm. The app shows the reservation reference. If the connection drops before confirmation, use **Retry booking** in the same tab to recover the result. The first startup adds three demo rooms and the next seven calendar days of inventory in Sri Lanka Standard Time. Restarting refreshes the demo schedule and preserves existing reservations in `data/syncslot.sqlite`. The server applies database upgrades automatically at startup.
 
-Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Public account operation and deployment readiness are tracked in the [SDLC plan](docs/sdlc.md).
+Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Use the [deployment guide](docs/deployment.md) for operator-only inventory, health probes and shutdown. Public account operation is tracked in the [SDLC plan](docs/sdlc.md).
 
 ## Manage your bookings
 
