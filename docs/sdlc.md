@@ -18,6 +18,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Operator scheduling | Operators can publish, withdraw and reopen upcoming slots. Overlapping published slots and withdrawal of booked inventory are rejected. | API integration tests and browser flow verified |
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
 | Database recovery | A backup taken while the service is running restores booking history, session boundaries, and the one-active-booking rule. | Verified with two processes and the recovery CLI |
+| Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
 | Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
 
 ## Milestones
@@ -26,7 +27,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | --- | --- | --- |
 | 2–9 December 2026 | Requirements, design and initial implementation | Establish booking rules, merge a working reservation flow, and verify concurrent booking and retry behavior. |
 | 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, add operator permissions and room editing, and define slot scheduling rules. |
-| 24 December 2026–9 January 2027 | Implementation and integration | Verify deployment with operator-managed inventory and rehearse the documented backup and recovery procedure. |
+| 24 December 2026–9 January 2027 | Implementation and integration | Rehearse the deployment and database recovery procedures on the release host. |
 | 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Evaluate sign-in throttling, email verification, and account recovery for public registration. |
 | 24 January–2 February 2027 | Release | Verify setup on a fresh checkout, run the acceptance suite and publish a working release with operational notes. |
 
@@ -51,6 +52,8 @@ Batch publication uses one immediate SQLite write transaction for up to 31 inclu
 ## Deployment and recovery
 
 The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
+
+The [deployment guide](deployment.md) documents the single-host startup configuration. Disable demo seeding for an operator-managed deployment. Health checks distinguish the HTTP process from database readiness. The process test drains an in-flight reservation on shutdown and checks that the booking survives restart.
 
 ## Increment workflow
 

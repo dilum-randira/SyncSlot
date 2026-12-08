@@ -1,7 +1,9 @@
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
 import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
@@ -53,13 +55,27 @@ class RequestError extends Error {
   }
 }
 
-export async function createApp(databasePath = resolve('data/syncslot.sqlite'), {
+export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
+  demoData = true,
 } = {}) {
-  const store = await openStore(databasePath);
+  const store = await openStore(databasePath, { demoData });
   const server = createServer(async (request, response) => {
     try {
       const path = request.url.split('?', 1)[0];
+
+      if (path === '/healthz' || path === '/readyz') {
+        if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed(response, 'GET, HEAD');
+        if (path === '/healthz') return sendJson(response, 200, { status: 'ok' });
+
+        let ready = false;
+        try {
+          ready = server.listening && store.isReady();
+        } catch {
+          // Readiness can fail when the database is unavailable.
+        }
+        return sendJson(response, ready ? 200 : 503, { status: ready ? 'ready' : 'unavailable' });
+      }
 
       if (path === '/api/availability') {
         if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
@@ -362,11 +378,48 @@ function sendJson(response, status, content) {
   return response.end(JSON.stringify(content));
 }
 
+async function startServer() {
+  const { host, port, databasePath, secureCookies, demoData } = readServerConfig();
+  const server = await createApp(databasePath, { secureCookies, demoData });
+  try {
+    const listening = once(server, 'listening');
+    server.listen(port, host);
+    await listening;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    const timeout = setTimeout(() => {
+      console.error('SyncSlot could not finish active requests before the shutdown deadline.');
+      process.exit(1);
+    }, 10_000).unref();
+
+    server.close((error) => {
+      clearTimeout(timeout);
+      if (error) {
+        console.error(`SyncSlot shutdown failed. ${error.message}`);
+        process.exitCode = 1;
+      }
+    });
+    console.log('SyncSlot is shutting down.');
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+
+  const urlHost = host.includes(':') ? `[${host}]` : host;
+  console.log(`SyncSlot listening at http://${urlHost}:${server.address().port}`);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const host = process.env.HOST ?? '127.0.0.1';
-  const port = Number(process.env.PORT ?? 3000);
-  const server = await createApp(process.env.SYNCSLOT_DB);
-  server.listen(port, host, () => {
-    console.log(`SyncSlot listening at http://${host}:${server.address().port}`);
-  });
+  try {
+    await startServer();
+  } catch (error) {
+    console.error(`SyncSlot startup failed. ${error.message}`);
+    process.exitCode = 1;
+  }
 }

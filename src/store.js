@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
-import { migrate } from './migrations.js';
+import { migrate, schemaVersion } from './migrations.js';
 import { createRoomStore } from './rooms.js';
 import { createScheduleStore, sqliteNow } from './scheduling.js';
 
@@ -21,7 +21,7 @@ const localCalendar = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
-export async function openStore(databasePath) {
+export async function openStore(databasePath, { demoData = true } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
 
@@ -33,12 +33,19 @@ export async function openStore(databasePath) {
     `);
 
     migrate(database);
-    seedInventory(database);
+    if (demoData) seedInventory(database);
   } catch (error) {
     database.close();
     throw error;
   }
 
+  const readSchemaVersion = database.prepare('PRAGMA user_version');
+  const checkInventory = database.prepare(`
+    SELECT id FROM rooms
+    UNION ALL SELECT id FROM slots
+    UNION ALL SELECT id FROM bookings
+    LIMIT 1
+  `);
   const catalog = createRoomStore(database);
   const listSlots = database.prepare(`
     SELECT slots.id, room_id AS roomId, starts_at AS startsAt, ends_at AS endsAt,
@@ -91,6 +98,11 @@ export async function openStore(databasePath) {
   `);
 
   return {
+    isReady() {
+      if (readSchemaVersion.get().user_version !== schemaVersion) return false;
+      checkInventory.get();
+      return true;
+    },
     rooms: catalog,
     schedule: createScheduleStore(database),
     customers: createCustomerStore(database),

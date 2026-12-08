@@ -1,13 +1,13 @@
 import { resolve } from 'node:path';
+import { configuredDatabasePath } from './config.js';
 import { verifyDatabase } from './database-check.js';
 import { backupDatabase, restoreDatabase } from './database-copy.js';
 
-const databasePath = process.env.SYNCSLOT_DB ?? resolve('data/syncslot.sqlite');
 const [action, ...paths] = process.argv.slice(2);
 
 try {
   if (action === 'backup' && paths.length === 1) {
-    const { version } = await backupDatabase(databasePath, paths[0]);
+    const { version } = await backupDatabase(configuredDatabasePath(), paths[0]);
     console.log(`Backup verified and saved to ${resolve(paths[0])} (schema ${version}).`);
   } else if (action === 'restore' && paths.length === 2) {
     const { version } = await restoreDatabase(paths[0], paths[1]);
