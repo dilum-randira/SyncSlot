@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
-import { migrate } from './migrations.js';
+import { migrate, schemaVersion } from './migrations.js';
 import { createRoomStore } from './rooms.js';
 import { createScheduleStore, sqliteNow } from './scheduling.js';
 
@@ -39,6 +39,8 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     throw error;
   }
 
+  const readSchemaVersion = database.prepare('PRAGMA user_version');
+  const checkRooms = database.prepare('SELECT id FROM rooms LIMIT 1');
   const catalog = createRoomStore(database);
   const listSlots = database.prepare(`
     SELECT slots.id, room_id AS roomId, starts_at AS startsAt, ends_at AS endsAt,
@@ -91,6 +93,11 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   `);
 
   return {
+    isReady() {
+      if (readSchemaVersion.get().user_version !== schemaVersion) return false;
+      checkRooms.get();
+      return true;
+    },
     rooms: catalog,
     schedule: createScheduleStore(database),
     customers: createCustomerStore(database),

@@ -63,6 +63,19 @@ export async function createApp(databasePath = defaultDatabasePath, {
     try {
       const path = request.url.split('?', 1)[0];
 
+      if (path === '/healthz' || path === '/readyz') {
+        if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed(response, 'GET, HEAD');
+        if (path === '/healthz') return sendJson(response, 200, { status: 'ok' });
+
+        let ready = false;
+        try {
+          ready = server.listening && store.isReady();
+        } catch {
+          // Readiness can fail when the database is unavailable.
+        }
+        return sendJson(response, ready ? 200 : 503, { status: ready ? 'ready' : 'unavailable' });
+      }
+
       if (path === '/api/availability') {
         if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
         return sendJson(response, 200, store.availability());
