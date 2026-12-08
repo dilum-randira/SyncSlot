@@ -56,8 +56,9 @@ class RequestError extends Error {
 
 export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
+  demoData = true,
 } = {}) {
-  const store = await openStore(databasePath);
+  const store = await openStore(databasePath, { demoData });
   const server = createServer(async (request, response) => {
     try {
       const path = request.url.split('?', 1)[0];
@@ -365,8 +366,8 @@ function sendJson(response, status, content) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { host, port, databasePath, secureCookies } = readServerConfig();
-    const server = await createApp(databasePath, { secureCookies });
+    const { host, port, databasePath, secureCookies, demoData } = readServerConfig();
+    const server = await createApp(databasePath, { secureCookies, demoData });
     server.listen(port, host, () => {
       const urlHost = host.includes(':') ? `[${host}]` : host;
       console.log(`SyncSlot listening at http://${urlHost}:${server.address().port}`);

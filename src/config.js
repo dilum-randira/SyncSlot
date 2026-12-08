@@ -22,10 +22,11 @@ export function readServerConfig(env = process.env) {
     port,
     databasePath: configuredDatabasePath(env),
     secureCookies: readSwitch(env, 'SYNCSLOT_SECURE_COOKIES', false),
+    demoData: readSwitch(env, 'SYNCSLOT_DEMO_DATA', true),
   };
 }
 
-export function readSwitch(env, name, fallback) {
+function readSwitch(env, name, fallback) {
   const value = env[name];
   if (value === undefined) return fallback;
   if (value === '0' || value === '1') return value === '1';

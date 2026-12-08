@@ -15,7 +15,7 @@ if (!Object.hasOwn(role, action) || !email || extra.length) {
   console.error('SyncSlot database was not found. Start the app and create the account first.');
   process.exitCode = 1;
 } else {
-  const store = await openStore(databasePath);
+  const store = await openStore(databasePath, { demoData: false });
   try {
     const customer = store.customers.setRole(email, role[action]);
     if (customer) {

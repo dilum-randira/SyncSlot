@@ -21,7 +21,7 @@ const localCalendar = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
-export async function openStore(databasePath) {
+export async function openStore(databasePath, { demoData = true } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
 
@@ -33,7 +33,7 @@ export async function openStore(databasePath) {
     `);
 
     migrate(database);
-    seedInventory(database);
+    if (demoData) seedInventory(database);
   } catch (error) {
     database.close();
     throw error;
