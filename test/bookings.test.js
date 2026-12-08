@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { schemaVersion } from '../src/migrations.js';
 
 test('one slot has exactly one owner across two server processes', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
@@ -671,6 +673,95 @@ test('an online backup restores booking history and concurrency on an unused dat
   assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
 
+test('operator-managed deployments start empty and report liveness separately from readiness', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const configuration = { SYNCSLOT_DEMO_DATA: '0' };
+  const { url, stop } = await fixture.start(false, configuration);
+  assert.deepEqual(await availability(url), { timeZone: 'Asia/Colombo', rooms: [], slots: [] });
+  assert.deepEqual((await requestJson(url, '/healthz', 'GET')).body, { status: 'ok' });
+  assert.deepEqual((await requestJson(url, '/readyz', 'GET')).body, { status: 'ready' });
+  const head = await fetch(`${url}/readyz`, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  assert.equal((await fetch(`${url}/healthz`, { method: 'POST' })).status, 405);
+
+  const operator = await registerCustomer(url, 'deployment');
+  await setOperatorRole(fixture, 'grant', 'deployment@example.test');
+  assert.deepEqual((await availability(url)).rooms, []);
+  const room = await requestJson(url, '/api/operator/rooms', 'POST',
+    { name: 'Deployment room', location: 'Annex', capacity: 10 }, operator);
+  assert.equal(room.status, 201);
+  const endpoint = `/api/operator/rooms/${room.body.room.id}/slots`;
+  const created = await requestJson(url, endpoint, 'POST', { startsAt: scheduleStart() }, operator);
+  assert.equal(created.status, 201);
+  const confirmed = await reserve(url, created.body.slot.id, 'Deployment customer');
+  assert.equal(confirmed.status, 201);
+
+  const database = new DatabaseSync(fixture.path);
+  try {
+    database.exec(`PRAGMA user_version = ${schemaVersion + 1}`);
+    const unhealthy = await requestJson(url, '/readyz', 'GET');
+    assert.equal(unhealthy.status, 503);
+    assert.deepEqual(unhealthy.body, { status: 'unavailable' });
+    assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
+    database.exec(`PRAGMA user_version = ${schemaVersion}`);
+    assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
+  } finally {
+    database.close();
+  }
+
+  await stop();
+  const restarted = await fixture.start(false, configuration);
+  const restored = await availability(restarted.url);
+  assert.deepEqual(restored.rooms, [room.body.room]);
+  assert.equal(restored.slots.length, 1);
+  assert.equal(restored.slots[0].available, false);
+  assert.equal((await requestJson(restarted.url, '/readyz', 'GET')).status, 200);
+});
+
+test('SIGTERM drains an accepted booking before the service exits', {
+  timeout: 15_000,
+  skip: process.platform === 'win32' ? 'POSIX process signals' : false,
+}, async (t) => {
+  const fixture = await createFixture(t);
+  const running = await fixture.start();
+  const slot = (await availability(running.url)).slots.find(isStableSlot);
+  const payload = JSON.stringify({ slotId: slot.id, name: 'Customer during shutdown' });
+  const bookingRequest = request(`${running.url}/api/bookings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+      Expect: '100-continue',
+    },
+    agent: false,
+  });
+
+  try {
+    const continued = once(bookingRequest, 'continue');
+    const responseReady = once(bookingRequest, 'response');
+    responseReady.catch(() => {});
+    bookingRequest.flushHeaders();
+    await continued;
+    const stopping = once(running.output, 'line');
+    assert.equal(running.child.kill('SIGTERM'), true);
+    assert.deepEqual(await stopping, ['SyncSlot is shutting down.']);
+    await assert.rejects(fetch(`${running.url}/healthz`));
+    bookingRequest.end(payload);
+    const [response] = await responseReady;
+    assert.equal(response.statusCode, 201);
+    for await (const _chunk of response) {
+      // Drain the response so the server closes its connection.
+    }
+    assert.deepEqual(await running.exited, [0, null]);
+
+    const restarted = await fixture.start();
+    assert.equal((await availability(restarted.url)).slots.find(({ id }) => id === slot.id).available, false);
+  } finally {
+    bookingRequest.destroy();
+  }
+});
+
 async function prepareBatchRoom(fixture, url, name, cookie) {
   await setOperatorRole(fixture, 'grant', `${name}@example.test`);
   const room = await requestJson(url, '/api/operator/rooms', 'POST', { name, location: 'Annex', capacity: 8 }, cookie);
@@ -726,13 +817,21 @@ async function createFixture(t) {
       await rm(directory, { recursive: true, force: true });
     }
   });
-  return { path, start: (secure = false) => startServer(path, cleanup, secure) };
+  return { path, start: (secure = false, overrides = {}) => startServer(path, cleanup, secure, overrides) };
 }
 
-async function startServer(path, cleanup, secure) {
+async function startServer(path, cleanup, secure, overrides) {
   const serverPath = fileURLToPath(new URL('../src/server.js', import.meta.url));
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: path, SYNCSLOT_SECURE_COOKIES: secure ? '1' : '0' },
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: '0',
+      SYNCSLOT_DB: path,
+      SYNCSLOT_SECURE_COOKIES: secure ? '1' : '0',
+      SYNCSLOT_DEMO_DATA: '1',
+      ...overrides,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
@@ -753,7 +852,7 @@ async function startServer(path, cleanup, secure) {
   ]);
   const url = line.match(/^SyncSlot listening at (http:\/\/127\.0\.0\.1:\d+)$/)?.[1];
   assert.ok(url, 'SyncSlot announced its listening port');
-  return { url, stop };
+  return { url, stop, child, output, exited };
 }
 
 async function availability(url) {
