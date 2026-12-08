@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { configuredDatabasePath } from './config.js';
 import { normalizeEmail } from './customers.js';
 import { openStore } from './store.js';
 
-const databasePath = process.env.SYNCSLOT_DB ?? resolve('data/syncslot.sqlite');
+const databasePath = configuredDatabasePath();
 const [action, address, ...extra] = process.argv.slice(2);
 const role = { grant: 'operator', revoke: 'customer' };
 const email = normalizeEmail(address);

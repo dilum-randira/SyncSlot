@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
 import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
@@ -53,7 +54,7 @@ class RequestError extends Error {
   }
 }
 
-export async function createApp(databasePath = resolve('data/syncslot.sqlite'), {
+export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
 } = {}) {
   const store = await openStore(databasePath);
@@ -363,10 +364,15 @@ function sendJson(response, status, content) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const host = process.env.HOST ?? '127.0.0.1';
-  const port = Number(process.env.PORT ?? 3000);
-  const server = await createApp(process.env.SYNCSLOT_DB);
-  server.listen(port, host, () => {
-    console.log(`SyncSlot listening at http://${host}:${server.address().port}`);
-  });
+  try {
+    const { host, port, databasePath, secureCookies } = readServerConfig();
+    const server = await createApp(databasePath, { secureCookies });
+    server.listen(port, host, () => {
+      const urlHost = host.includes(':') ? `[${host}]` : host;
+      console.log(`SyncSlot listening at http://${urlHost}:${server.address().port}`);
+    });
+  } catch (error) {
+    console.error(`SyncSlot startup failed. ${error.message}`);
+    process.exitCode = 1;
+  }
 }
