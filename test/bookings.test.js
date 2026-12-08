@@ -706,6 +706,12 @@ test('operator-managed deployments start empty and report liveness separately fr
     assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
     database.exec(`PRAGMA user_version = ${schemaVersion}`);
     assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
+
+    database.exec('ALTER TABLE bookings RENAME TO unavailable_bookings');
+    assert.equal((await requestJson(url, '/readyz', 'GET')).status, 503);
+    assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
+    database.exec('ALTER TABLE unavailable_bookings RENAME TO bookings');
+    assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
   } finally {
     database.close();
   }

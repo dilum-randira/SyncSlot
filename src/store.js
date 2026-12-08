@@ -40,7 +40,12 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   }
 
   const readSchemaVersion = database.prepare('PRAGMA user_version');
-  const checkRooms = database.prepare('SELECT id FROM rooms LIMIT 1');
+  const checkInventory = database.prepare(`
+    SELECT id FROM rooms
+    UNION ALL SELECT id FROM slots
+    UNION ALL SELECT id FROM bookings
+    LIMIT 1
+  `);
   const catalog = createRoomStore(database);
   const listSlots = database.prepare(`
     SELECT slots.id, room_id AS roomId, starts_at AS startsAt, ends_at AS endsAt,
@@ -95,7 +100,7 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   return {
     isReady() {
       if (readSchemaVersion.get().user_version !== schemaVersion) return false;
-      checkRooms.get();
+      checkInventory.get();
       return true;
     },
     rooms: catalog,
