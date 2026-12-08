@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
@@ -377,14 +378,46 @@ function sendJson(response, status, content) {
   return response.end(JSON.stringify(content));
 }
 
+async function startServer() {
+  const { host, port, databasePath, secureCookies, demoData } = readServerConfig();
+  const server = await createApp(databasePath, { secureCookies, demoData });
+  try {
+    const listening = once(server, 'listening');
+    server.listen(port, host);
+    await listening;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    const timeout = setTimeout(() => {
+      console.error('SyncSlot could not finish active requests before the shutdown deadline.');
+      process.exit(1);
+    }, 10_000).unref();
+
+    server.close((error) => {
+      clearTimeout(timeout);
+      if (error) {
+        console.error(`SyncSlot shutdown failed. ${error.message}`);
+        process.exitCode = 1;
+      }
+    });
+    console.log('SyncSlot is shutting down.');
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+
+  const urlHost = host.includes(':') ? `[${host}]` : host;
+  console.log(`SyncSlot listening at http://${urlHost}:${server.address().port}`);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { host, port, databasePath, secureCookies, demoData } = readServerConfig();
-    const server = await createApp(databasePath, { secureCookies, demoData });
-    server.listen(port, host, () => {
-      const urlHost = host.includes(':') ? `[${host}]` : host;
-      console.log(`SyncSlot listening at http://${urlHost}:${server.address().port}`);
-    });
+    await startServer();
   } catch (error) {
     console.error(`SyncSlot startup failed. ${error.message}`);
     process.exitCode = 1;
