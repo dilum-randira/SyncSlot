@@ -12,6 +12,7 @@ const expectedFields = [
   [4, 'bookings', ['cancelled_at']],
   [5, 'customers', ['role']],
   [6, 'slots', ['withdrawn_at']],
+  [7, 'sign_in_attempts', ['identifier_hash', 'attempts', 'ends_at']],
 ];
 
 const expectedObjects = [
@@ -23,6 +24,7 @@ const expectedObjects = [
   [5, 'index', 'rooms_by_name_and_location'],
   [6, 'trigger', 'slots_reject_published_overlap_insert'],
   [6, 'trigger', 'slots_reject_published_overlap_update'],
+  [7, 'index', 'sign_in_attempts_by_expiry'],
 ];
 
 export function verifyDatabase(path) {

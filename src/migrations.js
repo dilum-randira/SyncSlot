@@ -101,6 +101,14 @@ const migrations = [
       SELECT RAISE(ABORT, 'slot_overlap');
     END;
   `,
+  `
+    CREATE TABLE sign_in_attempts (
+      identifier_hash TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL CHECK (attempts > 0),
+      ends_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX sign_in_attempts_by_expiry ON sign_in_attempts(ends_at);
+  `,
 ];
 
 export const schemaVersion = migrations.length;
