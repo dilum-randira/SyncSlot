@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -779,6 +780,69 @@ test('SIGTERM drains an accepted booking before the service exits', {
   }
 });
 
+test('the same sign-in limit applies across processes, variants of an address and restart', { timeout: 20_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const signedIn = await registerCustomer(first.url, 'signinlimit');
+  await registerCustomer(second.url, 'unrestricted');
+  const email = 'signinlimit@example.test';
+  const password = 'a long test password 1';
+  const incorrect = 'incorrect passphrase';
+  const signIn = (url, address, attempt = incorrect) => (
+    requestJson(url, '/api/session', 'POST', { email: address, password: attempt })
+  );
+
+  for (let index = 0; index < 4; index++) {
+    const result = await signIn(index % 2 ? second.url : first.url, index % 2 ? ' SIGNINLIMIT@example.test ' : email);
+    assert.equal(result.status, 401);
+  }
+  const concurrent = await Promise.all([signIn(first.url, email), signIn(second.url, email)]);
+  assert.deepEqual(concurrent.map(({ status }) => status).sort(), [401, 429]);
+  const limited = concurrent.find(({ status }) => status === 429);
+  assert.equal(limited.body.error, 'sign_in_throttled');
+  assert.ok(Number(limited.retryAfter) > 0 && Number(limited.retryAfter) <= 300);
+  assert.equal(limited.setCookie, null);
+  assert.equal((await signIn(second.url, email, password)).status, 429);
+  assert.equal((await signIn(second.url, 'unrestricted@example.test', password)).status, 200);
+  assert.equal((await requestJson(second.url, '/api/account', 'GET', undefined, signedIn)).body.customer.email, email);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start();
+  assert.equal((await signIn(restarted.url, email, password)).status, 429);
+
+  const database = new DatabaseSync(fixture.path);
+  try {
+    const key = createHash('sha256').update(email).digest('hex');
+    const window = database.prepare('SELECT identifier_hash, attempts, ends_at FROM sign_in_attempts').get();
+    assert.equal(window.identifier_hash, key);
+    assert.equal(window.attempts, 5);
+    assert.ok(window.ends_at > Date.now());
+    database.prepare('UPDATE sign_in_attempts SET ends_at = 0 WHERE identifier_hash = ?').run(key);
+    const wrong = await signIn(restarted.url, email);
+    assert.equal(wrong.status, 401);
+    assert.equal(database.prepare('SELECT attempts FROM sign_in_attempts WHERE identifier_hash = ?').get(key).attempts, 1);
+    assert.equal((await signIn(restarted.url, email, password)).status, 200);
+    assert.equal(database.prepare('SELECT 1 FROM sign_in_attempts WHERE identifier_hash = ?').get(key), undefined);
+  } finally {
+    database.close();
+  }
+});
+
+test('sign-in limits apply to unregistered identifiers without disclosing account existence', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const { url } = await fixture.start();
+  const address = 'unregistered-signin@example.test';
+  const attempt = () => requestJson(url, '/api/session', 'POST', { email: address, password: 'a long test password 1' });
+  for (let index = 0; index < 5; index++) {
+    const denied = await attempt();
+    assert.equal(denied.status, 401);
+    assert.equal(denied.body.error, 'invalid_credentials');
+  }
+  const limited = await attempt();
+  assert.equal(limited.status, 429);
+  assert.deepEqual(limited.body, { error: 'sign_in_throttled', message: 'Too many sign-in attempts. Try again later.' });
+});
+
 async function prepareBatchRoom(fixture, url, name, cookie) {
   await setOperatorRole(fixture, 'grant', `${name}@example.test`);
   const room = await requestJson(url, '/api/operator/rooms', 'POST', { name, location: 'Annex', capacity: 8 }, cookie);
@@ -820,7 +884,10 @@ async function requestJson(url, path, method, data, cookie, extraHeaders = {}) {
   if (data !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`${url}${path}`, { method, headers, body: JSON.stringify(data) });
   const body = response.status === 204 ? null : await response.json();
-  return { status: response.status, body, setCookie: response.headers.get('Set-Cookie') };
+  return {
+    status: response.status, body,
+    setCookie: response.headers.get('Set-Cookie'), retryAfter: response.headers.get('Retry-After'),
+  };
 }
 
 async function createFixture(t) {
