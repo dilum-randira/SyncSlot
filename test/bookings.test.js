@@ -619,6 +619,9 @@ test('an online backup restores booking history and concurrency on an unused dat
   const owner = 'backupoperator';
   const cookie = await registerCustomer(first.url, owner);
   await setOperatorRole(live, 'grant', `${owner}@example.test`);
+  const badSignIn = await requestJson(first.url, '/api/session', 'POST',
+    { email: `${owner}@example.test`, password: 'wrong password during backup' });
+  assert.equal(badSignIn.status, 401);
   const { slots } = await availability(first.url);
   const [activeSlot, cancelledSlot, laterSlot, raceSlot, ...concurrentSlots] = slots.filter(isStableSlot);
   const booking = { slotId: activeSlot.id, name: owner };
@@ -647,6 +650,14 @@ test('an online backup restores booking history and concurrency on an unused dat
   const later = await requestJson(first.url, '/api/bookings', 'POST', { slotId: laterSlot.id, name: owner }, cookie);
   assert.equal(later.status, 201);
   assert.match((await dbCommand('restore', snapshot, recovered.path)).stdout, /Database restored/);
+  for (const [path, expected] of [[snapshot, 1], [recovered.path, 0]]) {
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(database.prepare('SELECT COUNT(*) AS count FROM sign_in_attempts').get().count, expected);
+    } finally {
+      database.close();
+    }
+  }
   const [restored, replica] = await Promise.all([recovered.start(), recovered.start()]);
   const expired = await requestJson(restored.url, '/api/bookings', 'GET', undefined, cookie);
   assert.equal(expired.status, 401);
