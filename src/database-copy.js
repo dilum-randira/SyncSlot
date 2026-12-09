@@ -12,7 +12,10 @@ export async function restoreDatabase(source, destination) {
     if (version < 3) return;
     const copy = new DatabaseSync(path);
     try {
+      copy.exec('BEGIN');
       copy.exec('DELETE FROM customer_sessions');
+      if (version >= 7) copy.exec('DELETE FROM sign_in_attempts');
+      copy.exec('COMMIT');
     } finally {
       copy.close();
     }

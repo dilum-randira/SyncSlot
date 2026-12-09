@@ -53,6 +53,12 @@ npm run operator -- grant operator@example.com
 
 Replace `operator@example.com` with the registered address. Add a room, publish a slot and confirm a booking. Restart using the same database and check the booking in **My bookings**.
 
+## Sign-in limits
+
+SyncSlot allows five credential checks per normalized email address in a five-minute window. The SQLite file shares the limit across all app processes and keeps it through restart. A successful sign-in clears its window. An exhausted window returns HTTP 429 with `Retry-After` in seconds. The same responses apply to known and unknown addresses.
+
+For an internet-facing rollout, also verify client-based request limits at the reverse proxy. The application limit applies to one submitted address at a time. [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)
+
 ## Stop or upgrade
 
 Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)

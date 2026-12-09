@@ -112,6 +112,10 @@ export async function createApp(databasePath = defaultDatabasePath, {
         requireSameOrigin(request);
         const input = await readCredentials(request);
         const session = await store.customers.authenticate(input, token);
+        if (session?.retryAfter) {
+          response.setHeader('Retry-After', String(session.retryAfter));
+          return sendJson(response, 429, { error: 'sign_in_throttled', message: 'Too many sign-in attempts. Try again later.' });
+        }
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
         return sendJson(response, 200, { customer: session.customer });

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { createSignInThrottle } from './sign-in-throttle.js';
 
 export const sessionLifetime = 24 * 60 * 60;
 
@@ -17,6 +18,7 @@ export function normalizeEmail(value) {
 }
 
 export function createCustomerStore(database) {
+  const throttle = createSignInThrottle(database);
   const insert = database.prepare(`
     INSERT INTO customers (id, email, display_name, password_salt, password_hash)
     VALUES (?, ?, ?, ?, ?)
@@ -51,21 +53,30 @@ export function createCustomerStore(database) {
     async register({ email, name, password }, priorToken) {
       const id = randomUUID();
       const salt = randomBytes(16);
-      const hash = await derivePassword(password, salt);
+      const hash = await withCredentialSlot(() => derivePassword(password, salt));
       return transaction(database, () => {
         const { changes } = insert.run(id, email, name, salt.toString('hex'), hash.toString('hex'));
         return changes === 1 ? issueSession({ id, email, name, role: 'customer' }, priorToken) : undefined;
       });
     },
-    async authenticate({ email, password }, priorToken) {
-      const account = byEmail.get(email);
-      const salt = account ? Buffer.from(account.salt, 'hex') : emptySalt;
-      const expected = account ? Buffer.from(account.hash, 'hex') : emptyHash;
-      const actual = await derivePassword(password, salt);
-      if (!timingSafeEqual(actual, expected) || !account) return undefined;
+    authenticate({ email, password }, priorToken) {
+      return withCredentialSlot(async () => {
+        const admission = throttle.take(email);
+        if (admission.retryAfter) return admission;
 
-      const { id, name, role } = account;
-      return transaction(database, () => issueSession({ id, email, name, role }, priorToken));
+        const account = byEmail.get(email);
+        const salt = account ? Buffer.from(account.salt, 'hex') : emptySalt;
+        const expected = account ? Buffer.from(account.hash, 'hex') : emptyHash;
+        const actual = await derivePassword(password, salt);
+        if (!timingSafeEqual(actual, expected) || !account) return undefined;
+
+        const { id, name, role } = account;
+        return transaction(database, () => {
+          const session = issueSession({ id, email, name, role }, priorToken);
+          throttle.clear(admission);
+          return session;
+        });
+      });
     },
     setRole(email, role) {
       return updateRole.get(role, email);
@@ -79,11 +90,15 @@ export function createCustomerStore(database) {
   };
 }
 
-async function derivePassword(password, salt) {
+function derivePassword(password, salt) {
+  return scryptAsync(password, salt, 64, scryptOptions);
+}
+
+async function withCredentialSlot(operation) {
   if (activeDerivations >= 2) throw new CredentialsBusy();
   activeDerivations++;
   try {
-    return await scryptAsync(password, salt, 64, scryptOptions);
+    return await operation();
   } finally {
     activeDerivations--;
   }
