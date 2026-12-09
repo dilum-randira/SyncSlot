@@ -220,6 +220,14 @@ function setCancellationPending(pending) {
 
 async function readResponse(response) {
   const data = await response.json();
+  if (response.status === 429 && data.error === 'sign_in_throttled') {
+    const seconds = Number(response.headers.get('Retry-After'));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      const minutes = Math.ceil(seconds / 60);
+      const unit = minutes === 1 ? 'minute' : 'minutes';
+      throw new Error(`Too many sign-in attempts. Try again in about ${minutes} ${unit}.`);
+    }
+  }
   if (!response.ok) throw new Error(data.message ?? 'The request failed. Try again.');
   return data;
 }
