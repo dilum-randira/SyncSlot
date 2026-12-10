@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
+import { createMailOutbox } from './mail-outbox.js';
 import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
@@ -58,8 +59,11 @@ class RequestError extends Error {
 export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
   demoData = true,
+  deliverVerification,
 } = {}) {
   const store = await openStore(databasePath, { demoData });
+  const emailVerificationAvailable = Boolean(deliverVerification);
+  const profile = (customer) => customer ? { ...customer, emailVerificationAvailable } : null;
   const server = createServer(async (request, response) => {
     try {
       const path = request.url.split('?', 1)[0];
@@ -87,16 +91,52 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (request.method === 'GET') {
           const customer = store.customers.current(token);
           if (!customer && token !== null) setSessionCookie(response, '', 0, secureCookies);
-          return sendJson(response, 200, { customer: customer ?? null });
+          return sendJson(response, 200, { customer: profile(customer) });
         }
         if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
 
         requireSameOrigin(request);
         const input = await readCredentials(request, true);
-        const session = await store.customers.register(input, token);
+        const session = await store.customers.register(input, token, emailVerificationAvailable);
         if (!session) throw new RequestError(409, 'email_registered', 'An account already uses this email. Sign in to continue.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
-        return sendJson(response, 201, { customer: session.customer });
+        return sendJson(response, 201, { customer: profile(session.customer) });
+      }
+
+      if (path === '/api/account/email-verification') {
+        if (request.method !== 'POST' && request.method !== 'PUT') return methodNotAllowed(response, 'POST, PUT');
+        requireSameOrigin(request);
+        const body = await readJson(request);
+        const token = sessionToken(request);
+        const customer = store.customers.current(token);
+        if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to verify your email.');
+
+        if (request.method === 'PUT') {
+          const code = body?.token;
+          if (typeof code !== 'string' || !/^[0-9a-f]{64}$/.test(code)
+            || !store.customers.confirmEmailVerification(customer.id, code)) {
+            throw new RequestError(400, 'invalid_verification_link', 'This verification link is invalid or has expired.');
+          }
+          return sendJson(response, 200, { customer: profile(store.customers.current(token)) });
+        }
+
+        if (!deliverVerification) {
+          throw new RequestError(503, 'verification_unavailable', 'Email verification is unavailable on this server.');
+        }
+        const delivery = store.customers.requestEmailVerification(customer.id);
+        if (delivery.retryAfter) {
+          response.setHeader('Retry-After', String(delivery.retryAfter));
+          throw new RequestError(429, 'verification_throttled', 'Wait a minute before requesting another verification link.');
+        }
+        if (!delivery.token) return sendJson(response, 200, { status: 'already_verified' });
+
+        try {
+          await deliverVerification({ email: customer.email, ...delivery });
+        } catch {
+          console.error('Email verification delivery failed.');
+          throw new RequestError(503, 'verification_unavailable', 'Could not prepare the verification message. Try again in a minute.');
+        }
+        return sendJson(response, 202, { status: 'prepared' });
       }
 
       if (path === '/api/session') {
@@ -118,7 +158,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
         }
         if (!session) throw new RequestError(401, 'invalid_credentials', 'The email or password is incorrect.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
-        return sendJson(response, 200, { customer: session.customer });
+        return sendJson(response, 200, { customer: profile(session.customer) });
       }
 
       const operatorBatch = /^\/api\/operator\/rooms\/([a-z0-9-]{1,64})\/slots\/batch$/.exec(path);
@@ -209,6 +249,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
         const customer = store.customers.current(sessionToken(request));
         if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to cancel your booking.');
 
+        requireVerifiedAccount(customer);
         const result = store.cancel(cancellation[1], customer.id);
         if (result.booking) return sendJson(response, 200, result.booking);
         const [status, message] = bookingErrors[result.reason];
@@ -220,6 +261,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (request.method === 'GET') {
           const customer = store.customers.current(token);
           if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to see your bookings.');
+          requireVerifiedAccount(customer);
           return sendJson(response, 200, { bookings: store.history(customer.id) });
         }
         if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
@@ -230,6 +272,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (token !== null && !customer) {
           throw new RequestError(401, 'sign_in_required', 'Your session expired. Sign in before submitting this booking.');
         }
+        requireVerifiedAccount(customer);
         const slotId = body?.slotId;
         const name = typeof body?.name === 'string' ? body.name.trim() : '';
 
@@ -310,10 +353,17 @@ function requireSameOrigin(request) {
   }
 }
 
+function requireVerifiedAccount(customer) {
+  if (customer?.emailVerificationRequired && customer.emailVerifiedAt === null) {
+    throw new RequestError(403, 'email_verification_required', 'Verify your email in My bookings before using this account.');
+  }
+}
+
 function requireOperator(store, request) {
   const customer = store.customers.current(sessionToken(request));
   if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to open room management.');
   if (customer.role !== 'operator') throw new RequestError(403, 'operator_required', 'Room management requires operator access.');
+  requireVerifiedAccount(customer);
   return customer;
 }
 
@@ -383,8 +433,9 @@ function sendJson(response, status, content) {
 }
 
 async function startServer() {
-  const { host, port, databasePath, secureCookies, demoData } = readServerConfig();
-  const server = await createApp(databasePath, { secureCookies, demoData });
+  const { host, port, databasePath, secureCookies, demoData, mailOutbox } = readServerConfig();
+  const deliverVerification = mailOutbox && await createMailOutbox(mailOutbox);
+  const server = await createApp(databasePath, { secureCookies, demoData, deliverVerification });
   try {
     const listening = once(server, 'listening');
     server.listen(port, host);

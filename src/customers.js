@@ -113,8 +113,8 @@ export function createCustomerStore(database) {
       return { retryAfter: Math.max(1, Math.ceil((pending.issuedAt + resendWindow - now) / 1000)) };
     },
     confirmEmailVerification(id, token) {
-      const now = Date.now();
       return transaction(database, () => {
+        const now = Date.now();
         if (!takeVerification.get(id, hashToken(token), now)) return false;
         verifyEmail.run(now, id);
         return true;
