@@ -40,3 +40,13 @@ test('invalid deployment settings stop the process before creating a database', 
   }), (error) => error.code === 1 && /startup failed.*SYNCSLOT_DEMO_DATA/.test(error.stderr));
   assert.deepEqual(await readdir(cwd), []);
 });
+
+test('local verification links require a configured public origin', () => {
+  assert.throws(() => readServerConfig({ SYNCSLOT_MAIL_OUTBOX: 'mail-outbox' }), /SYNCSLOT_PUBLIC_URL/);
+  assert.throws(() => readServerConfig({
+    SYNCSLOT_MAIL_OUTBOX: 'mail-outbox', SYNCSLOT_PUBLIC_URL: 'https://bookings.example.test/account',
+  }), /SYNCSLOT_PUBLIC_URL/);
+  assert.deepEqual(readServerConfig({
+    SYNCSLOT_MAIL_OUTBOX: 'mail-outbox', SYNCSLOT_PUBLIC_URL: 'https://bookings.example.test/',
+  }).mailOutbox, { directory: resolve('mail-outbox'), publicUrl: 'https://bookings.example.test' });
+});
