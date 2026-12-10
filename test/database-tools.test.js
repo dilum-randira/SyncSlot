@@ -85,6 +85,49 @@ test('verified recovery copies from the original schema can migrate on startup',
   assert.deepEqual(verifyDatabase(recovered), { version: schemaVersion });
 });
 
+test('recovery keeps verified addresses and invalidates any still-pending links', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const source = join(directory, 'source.sqlite');
+  const recovered = join(directory, 'recovered.sqlite');
+  const store = await openStore(source, { demoData: false });
+  let verifiedId;
+  let pendingId;
+  let pendingToken;
+  try {
+    const customer = (email) => store.customers.register({
+      email, name: 'Recovery fixture', password: 'recovery fixture password',
+    }, undefined, true);
+    const verified = await customer('verified@example.test');
+    const pending = await customer('pending@example.test');
+    verifiedId = verified.customer.id;
+    pendingId = pending.customer.id;
+    const first = store.customers.requestEmailVerification(verifiedId);
+    pendingToken = store.customers.requestEmailVerification(pendingId).token;
+    assert.equal(store.customers.confirmEmailVerification(verifiedId, first.token), true);
+  } finally {
+    store.close();
+  }
+
+  await restoreDatabase(source, recovered);
+  const database = new DatabaseSync(recovered, { readOnly: true });
+  try {
+    const state = database.prepare('SELECT email_verified_at, email_verification_required FROM customers WHERE id = ?');
+    assert.ok(state.get(verifiedId).email_verified_at > 0);
+    assert.equal(state.get(pendingId).email_verified_at, null);
+    assert.equal(state.get(pendingId).email_verification_required, 1);
+    assert.equal(database.prepare('SELECT 1 FROM email_verification_tokens').get(), undefined);
+  } finally {
+    database.close();
+  }
+
+  const restarted = await openStore(recovered, { demoData: false });
+  try {
+    assert.equal(restarted.customers.confirmEmailVerification(pendingId, pendingToken), false);
+  } finally {
+    restarted.close();
+  }
+});
+
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-database-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
