@@ -17,12 +17,14 @@ export function readServerConfig(env = process.env) {
     throw new Error('PORT must be a whole number from 0 to 65535.');
   }
 
+  const mailOutbox = readMailOutbox(env);
   return {
     host,
     port,
     databasePath: configuredDatabasePath(env),
     secureCookies: readSwitch(env, 'SYNCSLOT_SECURE_COOKIES', false),
     demoData: readSwitch(env, 'SYNCSLOT_DEMO_DATA', true),
+    ...(mailOutbox && { mailOutbox }),
   };
 }
 
@@ -31,4 +33,16 @@ function readSwitch(env, name, fallback) {
   if (value === undefined) return fallback;
   if (value === '0' || value === '1') return value === '1';
   throw new Error(`${name} must be 0 or 1.`);
+}
+
+function readMailOutbox(env) {
+  const directory = env.SYNCSLOT_MAIL_OUTBOX;
+  if (directory === undefined) return;
+  if (!directory.trim()) throw new Error('SYNCSLOT_MAIL_OUTBOX must be a directory path.');
+  const url = URL.parse(env.SYNCSLOT_PUBLIC_URL ?? '');
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.pathname !== '/'
+    || url.username || url.password || url.search || url.hash) {
+    throw new Error('SYNCSLOT_PUBLIC_URL must be the HTTP or HTTPS origin of SyncSlot.');
+  }
+  return { directory: resolve(directory), publicUrl: url.origin };
 }
