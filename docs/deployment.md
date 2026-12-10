@@ -59,6 +59,25 @@ SyncSlot allows five credential checks per normalized email address in a five-mi
 
 For an internet-facing rollout, also verify client-based request limits at the reverse proxy. The application limit applies to one submitted address at a time. [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)
 
+## Test email verification locally
+
+Enable the development outbox and give links a fixed origin. The application writes messages to local JSON files. Production mail delivery remains a release task.
+
+```sh
+export SYNCSLOT_MAIL_OUTBOX=data/mail-outbox
+export SYNCSLOT_PUBLIC_URL=http://127.0.0.1:3000
+npm start
+```
+
+Use the URL and port where SyncSlot is running. In PowerShell set the same values with `$env:SYNCSLOT_MAIL_OUTBOX` and `$env:SYNCSLOT_PUBLIC_URL`.
+
+1. Create an account under **My bookings** and select **Request verification link**.
+2. Open the `link` from the newest message for that address in the outbox. Keep the folder private because unused links contain credentials.
+3. Sign in with the same account if prompted, then select **Verify email**.
+4. Check that booking history and booking on the account are now available.
+
+Links expire after 30 minutes. Requesting a replacement after the one-minute resend window invalidates the previous link. An account created while verification is enabled must complete it before it can book while signed in. Earlier accounts and guest bookings keep their current access. [OWASP email verification guidance](https://cheatsheetseries.owasp.org/cheatsheets/Email_Validation_and_Verification_Cheat_Sheet.html#email-ownership-verification)
+
 ## Stop or upgrade
 
 Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)

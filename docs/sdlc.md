@@ -13,6 +13,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Upgrades | Startup preserves reservations written by the original schema while applying migrations. | Automated integration coverage |
 | Account sessions | Customers can register, sign in and sign out. Expired sessions cannot view private history or book on an account’s behalf. | Implemented for local testing |
 | Sign-in throttling | Repeated unsuccessful sign-ins share an account-level attempt limit across processes and restarts. | Cross-process and browser checks passed |
+| Email verification | New accounts in verification mode must complete an expiring, single-use verification link before using the account. | Verified with local delivery, cross-process tests and Chromium |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
@@ -29,7 +30,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | 2–9 December 2026 | Requirements, design and initial implementation | Establish booking rules, merge a working reservation flow, and verify concurrent booking and retry behavior. |
 | 10–23 December 2026 | Implementation | Verify the customer booking and cancellation flows, add operator permissions and room editing, and define slot scheduling rules. |
 | 24 December 2026–9 January 2027 | Implementation and integration | Rehearse the deployment and database recovery procedures on the release host. |
-| 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Verify public registration protections and evaluate email verification and account recovery. |
+| 10–23 January 2027 | Verification | Test concurrency, cancellations, retries and recovery against the release database. Verify accessibility and browser behavior. Verify public registration protections, production mail delivery and account recovery. |
 | 24 January–2 February 2027 | Release | Verify setup on a fresh checkout, run the acceptance suite and publish a working release with operational notes. |
 
 ## Concurrency design
@@ -52,7 +53,7 @@ Batch publication uses one immediate SQLite write transaction for up to 31 inclu
 
 ## Deployment and recovery
 
-The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions and temporary sign-in windows. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
+The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in windows, and pending verification links. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
 
 The [deployment guide](deployment.md) documents the single-host startup configuration. Disable demo seeding for an operator-managed deployment. Health checks distinguish the HTTP process from database readiness. The process test drains an in-flight reservation on shutdown and checks that the booking survives restart.
 

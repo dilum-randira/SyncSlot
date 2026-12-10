@@ -16,7 +16,7 @@ Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address o
 
 ## Manage your bookings
 
-Open **My bookings** to create an account, sign in, or review the room, time, and reference for each reservation made while signed in. Guest reservations continue to hold their slots and do not transfer into customer accounts. Sign-out invalidates the current session. Sessions expire after 24 hours. After five unsuccessful sign-in checks for the same email, wait until the five-minute window expires. The sign-in page shows the remaining wait. This build uses email as a sign-in identifier. Email verification and password reset are planned.
+Open **My bookings** to create an account, sign in, or review the room, time, and reference for each reservation made while signed in. Guest reservations continue to hold their slots and do not transfer into customer accounts. Sign-out invalidates the current session. Sessions expire after 24 hours. After five unsuccessful sign-in checks for the same email, wait until the five-minute window expires. The sign-in page shows the remaining wait. This build uses email as a sign-in identifier. Local email verification is available through the [deployment guide](docs/deployment.md#test-email-verification-locally). Mail delivery and password reset are planned.
 
 Choose **Cancel booking** next to an upcoming reservation, then confirm. The cancelled reservation keeps its reference in history and releases its time for someone else to book. Customer cancellation is available for reservations made while signed in, up to the start time.
 
@@ -58,6 +58,8 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `PUT /api/bookings/{id}/cancellation` | Cancels an upcoming reservation owned by the signed-in account. Repeats return the original cancellation timestamp. |
 | `POST /api/account` with `name`, `email`, and `password` | Creates an account and starts a session. |
 | `GET /api/account` | Reports the current account or a signed-out state. |
+| `POST /api/account/email-verification` with `{}` | Prepares an outbox message for the signed-in account. |
+| `PUT /api/account/email-verification` with `token` | Confirms a valid link for the signed-in account that requested it. |
 | `POST /api/session` with `email` and `password` | Signs in and sets a session cookie. HTTP 429 includes `Retry-After` when the sign-in limit is reached. |
 | `DELETE /api/session` | Signs out and revokes the session. |
 | `GET /api/operator/rooms` | Lists rooms for a signed-in operator. |
