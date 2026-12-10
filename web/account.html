@@ -24,6 +24,7 @@
 
     <section class="panel auth-panel" aria-labelledby="auth-title" id="auth-panel" hidden>
       <h2 id="auth-title">Sign in</h2>
+      <p id="verification-sign-in" class="account-note" hidden>Sign in to the account that requested this link.</p>
       <form id="credentials">
         <div id="register-name" hidden>
           <label for="display-name">Full name</label>
@@ -50,6 +51,14 @@
           <button id="sign-out" class="secondary" type="button">Sign out</button>
         </div>
       </div>
+      <section id="email-verification" class="email-verification" aria-labelledby="verification-title" hidden>
+        <h3 id="verification-title">Email verification</h3>
+        <p id="verification-note" class="account-note"></p>
+        <div class="account-actions">
+          <button id="send-verification" class="secondary" type="button" hidden>Request verification link</button>
+          <button id="confirm-verification" class="secondary" type="button" hidden>Verify email</button>
+        </div>
+      </section>
       <p id="history-empty" class="account-note" hidden>You don’t have any bookings yet.</p>
       <ul id="booking-history" class="booking-history"></ul>
     </section>

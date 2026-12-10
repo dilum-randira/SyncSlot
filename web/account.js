@@ -17,6 +17,12 @@ const signOut = document.querySelector('#sign-out');
 const operatorLink = document.querySelector('#operator-link');
 const cancelDialog = document.querySelector('#cancel-dialog');
 const cancelDescription = document.querySelector('#cancel-description');
+const historyTitle = document.querySelector('#history-title');
+const verification = document.querySelector('#email-verification');
+const verificationNote = document.querySelector('#verification-note');
+const verificationSignIn = document.querySelector('#verification-sign-in');
+const sendVerification = document.querySelector('#send-verification');
+const confirmVerification = document.querySelector('#confirm-verification');
 
 const date = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium' });
 const time = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Colombo', timeStyle: 'short', hourCycle: 'h23' });
@@ -29,11 +35,21 @@ const bookingStatuses = {
 
 let registering = false;
 let selectedCancellation;
+let verificationToken = takeTokenFromLink();
 
 reload.addEventListener('click', loadAccount);
 toggle.addEventListener('click', () => setMode(!registering));
 form.addEventListener('submit', submitCredentials);
 signOut.addEventListener('click', endSession);
+sendVerification.addEventListener('click', () => verifyAddress('POST', {}));
+confirmVerification.addEventListener('click', () => verifyAddress('PUT', { token: verificationToken }));
+window.addEventListener('hashchange', () => {
+  const token = takeTokenFromLink();
+  if (token) {
+    verificationToken = token;
+    loadAccount();
+  }
+});
 cancelDialog.addEventListener('close', () => {
   const selection = selectedCancellation;
   selectedCancellation = undefined;
@@ -48,7 +64,7 @@ async function loadAccount() {
     const response = await fetch('/api/account');
     const { customer } = await readResponse(response);
     if (customer) {
-      await showHistory(customer);
+      await showAccount(customer);
     } else {
       showSignedOut();
     }
@@ -95,7 +111,7 @@ async function submitCredentials(event) {
     form.reset();
     authPanel.hidden = true;
     reload.hidden = false;
-    await showHistory(customer);
+    await showAccount(customer);
     reload.hidden = true;
     showStatus('');
   } catch (error) {
@@ -106,7 +122,22 @@ async function submitCredentials(event) {
   }
 }
 
-async function showHistory(customer) {
+async function showAccount(customer) {
+  const verified = Boolean(customer.emailVerifiedAt);
+  const blocked = customer.emailVerificationRequired && !verified;
+  historyTitle.textContent = blocked ? 'Your account' : 'Booking history';
+  identity.textContent = customer.email;
+  operatorLink.hidden = customer.role !== 'operator' || blocked;
+  authPanel.hidden = true;
+  historyPanel.hidden = false;
+  renderVerification(customer, verified, blocked);
+
+  if (blocked) {
+    history.replaceChildren();
+    emptyHistory.hidden = true;
+    return;
+  }
+
   const response = await fetch('/api/bookings');
   if (response.status === 401) {
     showSignedOut();
@@ -116,10 +147,61 @@ async function showHistory(customer) {
   const { bookings } = await readResponse(response);
   history.replaceChildren(...bookings.map(bookingRow));
   emptyHistory.hidden = bookings.length > 0;
-  identity.textContent = customer.email;
-  operatorLink.hidden = customer.role !== 'operator';
-  authPanel.hidden = true;
-  historyPanel.hidden = false;
+}
+
+function renderVerification(customer, verified, blocked) {
+  verification.hidden = !customer.emailVerificationAvailable && !blocked && !verificationToken;
+  sendVerification.hidden = verified || !customer.emailVerificationAvailable;
+  confirmVerification.hidden = verified || !verificationToken;
+  if (verified) {
+    verificationNote.textContent = 'Email verified.';
+  } else if (verificationToken) {
+    verificationNote.textContent = 'Confirm that this is the account that requested the link.';
+  } else if (blocked && !customer.emailVerificationAvailable) {
+    verificationNote.textContent = 'Email verification is currently unavailable. Try again later.';
+  } else {
+    verificationNote.textContent = blocked
+      ? 'Verify your email before booking with this account.'
+      : 'Verify the email address associated with this account.';
+  }
+}
+
+function takeTokenFromLink() {
+  const token = new URLSearchParams(window.location.hash.slice(1)).get('verify');
+  if (token !== null) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return token;
+}
+
+async function verifyAddress(method, body) {
+  sendVerification.disabled = true;
+  confirmVerification.disabled = true;
+  signOut.disabled = true;
+  showStatus(method === 'POST' ? 'Preparing verification link…' : 'Verifying email…');
+  try {
+    const response = await fetch('/api/account/email-verification', {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 401) showSignedOut();
+    const data = await readResponse(response);
+    if (data.customer) {
+      verificationToken = null;
+      await showAccount(data.customer);
+      showStatus('Email verified. You can now use this account to book.');
+    } else if (data.status === 'already_verified') {
+      await loadAccount();
+      showStatus('This email is already verified.');
+    } else {
+      showStatus('Verification message prepared. Open its link to continue.');
+    }
+  } catch (error) {
+    showStatus(error.message, true);
+  } finally {
+    sendVerification.disabled = false;
+    confirmVerification.disabled = false;
+    signOut.disabled = false;
+  }
 }
 
 async function endSession() {
@@ -143,6 +225,7 @@ function showSignedOut() {
   operatorLink.hidden = true;
   historyPanel.hidden = true;
   authPanel.hidden = false;
+  verificationSignIn.hidden = !verificationToken;
   setMode(false);
 }
 
