@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -843,6 +843,95 @@ test('sign-in limits apply to unregistered identifiers without disclosing accoun
   assert.deepEqual(limited.body, { error: 'sign_in_throttled', message: 'Too many sign-in attempts. Try again later.' });
 });
 
+test('email verification protects new accounts and consumes a valid link only once across processes', { timeout: 20_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const legacy = await fixture.start();
+  const legacyCookie = await registerCustomer(legacy.url, 'previouscustomer');
+  await legacy.stop();
+
+  const directory = join(dirname(fixture.path), 'mail-outbox');
+  const configuration = {
+    SYNCSLOT_MAIL_OUTBOX: directory,
+    SYNCSLOT_PUBLIC_URL: 'https://bookings.example.test',
+  };
+  const [first, second] = await Promise.all([fixture.start(false, configuration), fixture.start(false, configuration)]);
+  const endpoint = '/api/account/email-verification';
+  const email = 'verifyowner@example.test';
+  const cookie = await registerCustomer(first.url, 'verifyowner');
+  const another = await registerCustomer(first.url, 'otherenrollment');
+  const profile = await requestJson(second.url, '/api/account', 'GET', undefined, cookie);
+  const customer = profile.body.customer;
+  assert.equal(customer.emailVerificationRequired, true);
+  assert.equal(customer.emailVerificationAvailable, true);
+  assert.equal(customer.emailVerifiedAt, null);
+  const legacyHistory = await requestJson(first.url, '/api/bookings', 'GET', undefined, legacyCookie);
+  assert.equal(legacyHistory.status, 200);
+
+  const slot = (await availability(first.url)).slots.find(isStableSlot);
+  const booking = { slotId: slot.id, name: 'New customer' };
+  const unverified = await requestJson(second.url, '/api/bookings', 'POST', booking, cookie);
+  assert.equal(unverified.status, 403);
+  assert.equal(unverified.body.error, 'email_verification_required');
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET', undefined, cookie)).status, 403);
+  await setOperatorRole(fixture, 'grant', email);
+  assert.equal((await requestJson(first.url, '/api/operator/rooms', 'GET', undefined, cookie)).status, 403);
+
+  assert.equal((await requestJson(first.url, endpoint, 'POST', {})).status, 401);
+  const sends = await Promise.all([
+    requestJson(first.url, endpoint, 'POST', {}, cookie),
+    requestJson(second.url, endpoint, 'POST', {}, cookie),
+  ]);
+  assert.deepEqual(sends.map(({ status }) => status).sort(), [202, 429]);
+  assert.deepEqual(sends.find(({ status }) => status === 202).body, { status: 'prepared' });
+
+  const files = await readdir(directory);
+  assert.equal(files.length, 1);
+  const messagePath = join(directory, files[0]);
+  if (process.platform !== 'win32') assert.equal((await stat(messagePath)).mode & 0o777, 0o600);
+  const message = JSON.parse(await readFile(messagePath, 'utf8'));
+  const link = new URL(message.link);
+  const oldToken = new URLSearchParams(link.hash.slice(1)).get('verify');
+  assert.equal(message.to, email);
+  assert.equal(link.origin, configuration.SYNCSLOT_PUBLIC_URL);
+  assert.equal(link.pathname, '/account');
+  assert.match(oldToken, /^[0-9a-f]{64}$/);
+  const database = new DatabaseSync(fixture.path);
+  try {
+    const stored = database.prepare('SELECT token_hash FROM email_verification_tokens WHERE customer_id = ?').get(customer.id);
+    assert.equal(stored.token_hash, createHash('sha256').update(oldToken).digest('hex'));
+    database.prepare('UPDATE email_verification_tokens SET expires_at = 0, issued_at = 0 WHERE customer_id = ?').run(customer.id);
+  } finally {
+    database.close();
+  }
+  assert.equal((await requestJson(second.url, endpoint, 'PUT', { token: oldToken }, cookie)).status, 400);
+  assert.equal((await requestJson(first.url, endpoint, 'POST', {}, cookie)).status, 202);
+  const latest = (await readdir(directory)).find((file) => file !== files[0]);
+  const fresh = JSON.parse(await readFile(join(directory, latest), 'utf8'));
+  const token = new URLSearchParams(new URL(fresh.link).hash.slice(1)).get('verify');
+
+  assert.equal((await requestJson(first.url, endpoint, 'PUT', { token })).status, 401);
+  assert.equal((await requestJson(first.url, endpoint, 'PUT', { token }, another)).status, 400);
+  assert.equal((await requestJson(first.url, endpoint, 'PUT', { token: oldToken }, cookie)).status, 400);
+  const confirmations = await Promise.all([
+    requestJson(first.url, endpoint, 'PUT', { token }, cookie),
+    requestJson(second.url, endpoint, 'PUT', { token }, cookie),
+  ]);
+  assert.deepEqual(confirmations.map(({ status }) => status).sort(), [200, 400]);
+  const verified = confirmations.find(({ status }) => status === 200).body.customer;
+  assert.ok(verified.emailVerifiedAt > 0);
+  assert.equal((await requestJson(second.url, '/api/operator/rooms', 'GET', undefined, cookie)).status, 200);
+  const created = await requestJson(second.url, '/api/bookings', 'POST', booking, cookie);
+  assert.equal(created.status, 201);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start(false, configuration);
+  const refreshed = await requestJson(restarted.url, '/api/account', 'GET', undefined, cookie);
+  assert.equal(refreshed.body.customer.emailVerifiedAt, verified.emailVerifiedAt);
+  assert.equal((await requestJson(restarted.url, endpoint, 'PUT', { token }, cookie)).status, 400);
+  const owned = await requestJson(restarted.url, '/api/bookings', 'GET', undefined, cookie);
+  assert.equal(owned.body.bookings[0].id, created.body.id);
+});
+
 async function prepareBatchRoom(fixture, url, name, cookie) {
   await setOperatorRole(fixture, 'grant', `${name}@example.test`);
   const room = await requestJson(url, '/api/operator/rooms', 'POST', { name, location: 'Annex', capacity: 8 }, cookie);
@@ -914,6 +1003,8 @@ async function startServer(path, cleanup, secure, overrides) {
       SYNCSLOT_DB: path,
       SYNCSLOT_SECURE_COOKIES: secure ? '1' : '0',
       SYNCSLOT_DEMO_DATA: '1',
+      SYNCSLOT_MAIL_OUTBOX: undefined,
+      SYNCSLOT_PUBLIC_URL: undefined,
       ...overrides,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

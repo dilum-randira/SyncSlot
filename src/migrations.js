@@ -109,6 +109,17 @@ const migrations = [
     ) STRICT;
     CREATE INDEX sign_in_attempts_by_expiry ON sign_in_attempts(ends_at);
   `,
+  `
+    ALTER TABLE customers ADD COLUMN email_verified_at INTEGER;
+    ALTER TABLE customers ADD COLUMN email_verification_required INTEGER NOT NULL DEFAULT 0
+      CHECK (email_verification_required IN (0, 1));
+    CREATE TABLE email_verification_tokens (
+      customer_id TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL,
+      issued_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+  `,
 ];
 
 export const schemaVersion = migrations.length;

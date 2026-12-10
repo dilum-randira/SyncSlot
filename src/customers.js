@@ -3,6 +3,9 @@ import { promisify } from 'node:util';
 import { createSignInThrottle } from './sign-in-throttle.js';
 
 export const sessionLifetime = 24 * 60 * 60;
+const verificationLifetime = 30 * 60_000;
+const resendWindow = 60_000;
+const emailState = 'email_verified_at AS emailVerifiedAt, email_verification_required AS emailVerificationRequired';
 
 const scryptAsync = promisify(scrypt);
 const scryptOptions = { N: 2 ** 15, r: 8, p: 3, maxmem: 48 * 1024 * 1024 };
@@ -20,25 +23,40 @@ export function normalizeEmail(value) {
 export function createCustomerStore(database) {
   const throttle = createSignInThrottle(database);
   const insert = database.prepare(`
-    INSERT INTO customers (id, email, display_name, password_salt, password_hash)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO customers (id, email, display_name, password_salt, password_hash, email_verification_required)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(email) DO NOTHING
   `);
   const byEmail = database.prepare(`
-    SELECT id, email, display_name AS name, role, password_salt AS salt, password_hash AS hash
+    SELECT id, email, display_name AS name, role, password_salt AS salt, password_hash AS hash, ${emailState}
     FROM customers WHERE email = ?
   `);
   const insertSession = database.prepare('INSERT INTO customer_sessions VALUES (?, ?, ?)');
   const removeSession = database.prepare('DELETE FROM customer_sessions WHERE token_hash = ?');
   const removeExpired = database.prepare('DELETE FROM customer_sessions WHERE expires_at <= ?');
   const activeCustomer = database.prepare(`
-    SELECT customers.id, customers.email, display_name AS name, customers.role
+    SELECT customers.id, customers.email, display_name AS name, customers.role, ${emailState}
     FROM customer_sessions
     JOIN customers ON customers.id = customer_sessions.customer_id
     WHERE token_hash = ? AND expires_at > ?
   `);
 
   const updateRole = database.prepare('UPDATE customers SET role = ? WHERE email = ? RETURNING email, role');
+
+  const issueVerification = database.prepare(`
+    INSERT INTO email_verification_tokens (customer_id, token_hash, issued_at, expires_at)
+    SELECT :id, :hash, :now, :expiresAt FROM customers WHERE id = :id AND email_verified_at IS NULL
+    ON CONFLICT(customer_id) DO UPDATE SET
+      token_hash = excluded.token_hash, issued_at = excluded.issued_at, expires_at = excluded.expires_at
+    WHERE issued_at <= :earliest
+    RETURNING expires_at AS expiresAt
+  `);
+  const pendingVerification = database.prepare('SELECT issued_at AS issuedAt FROM email_verification_tokens WHERE customer_id = ?');
+  const takeVerification = database.prepare(`
+    DELETE FROM email_verification_tokens WHERE customer_id = ? AND token_hash = ? AND expires_at > ?
+    RETURNING customer_id
+  `);
+  const verifyEmail = database.prepare('UPDATE customers SET email_verified_at = ? WHERE id = ?');
 
   function issueSession(customer, priorToken) {
     const token = randomBytes(32).toString('hex');
@@ -50,13 +68,15 @@ export function createCustomerStore(database) {
   }
 
   return {
-    async register({ email, name, password }, priorToken) {
+    async register({ email, name, password }, priorToken, requireEmailVerification = false) {
       const id = randomUUID();
       const salt = randomBytes(16);
       const hash = await withCredentialSlot(() => derivePassword(password, salt));
       return transaction(database, () => {
-        const { changes } = insert.run(id, email, name, salt.toString('hex'), hash.toString('hex'));
-        return changes === 1 ? issueSession({ id, email, name, role: 'customer' }, priorToken) : undefined;
+        const { changes } = insert.run(id, email, name, salt.toString('hex'), hash.toString('hex'), Number(requireEmailVerification));
+        return changes === 1 ? issueSession({
+          id, email, name, role: 'customer', emailVerifiedAt: null, emailVerificationRequired: requireEmailVerification,
+        }, priorToken) : undefined;
       });
     },
     authenticate({ email, password }, priorToken) {
@@ -70,19 +90,43 @@ export function createCustomerStore(database) {
         const actual = await derivePassword(password, salt);
         if (!timingSafeEqual(actual, expected) || !account) return undefined;
 
-        const { id, name, role } = account;
+        const { id, name, role, emailVerifiedAt, emailVerificationRequired } = account;
         return transaction(database, () => {
-          const session = issueSession({ id, email, name, role }, priorToken);
+          const session = issueSession({
+            id, email, name, role, emailVerifiedAt, emailVerificationRequired: Boolean(emailVerificationRequired),
+          }, priorToken);
           throttle.clear(admission);
           return session;
         });
+      });
+    },
+    requestEmailVerification(id) {
+      const now = Date.now();
+      const token = randomBytes(32).toString('hex');
+      const issued = issueVerification.get({
+        id, hash: hashToken(token), now, expiresAt: now + verificationLifetime, earliest: now - resendWindow,
+      });
+      if (issued) return { token, expiresAt: issued.expiresAt };
+
+      const pending = pendingVerification.get(id);
+      if (!pending) return {};
+      return { retryAfter: Math.max(1, Math.ceil((pending.issuedAt + resendWindow - now) / 1000)) };
+    },
+    confirmEmailVerification(id, token) {
+      return transaction(database, () => {
+        const now = Date.now();
+        if (!takeVerification.get(id, hashToken(token), now)) return false;
+        verifyEmail.run(now, id);
+        return true;
       });
     },
     setRole(email, role) {
       return updateRole.get(role, email);
     },
     current(token) {
-      return token ? activeCustomer.get(hashToken(token), Date.now()) : undefined;
+      const customer = token ? activeCustomer.get(hashToken(token), Date.now()) : undefined;
+      if (customer) customer.emailVerificationRequired = Boolean(customer.emailVerificationRequired);
+      return customer;
     },
     signOut(token) {
       if (token) removeSession.run(hashToken(token));

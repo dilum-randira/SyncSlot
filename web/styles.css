@@ -229,3 +229,8 @@ input { width: 100%; min-height: 44px; }
 #batch-form .account-note { margin-bottom: 4px; }
 .batch-weekdays { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
 .batch-weekdays input { width: auto; min-height: auto; }
+
+#verification-sign-in { margin-top: 10px; }
+.email-verification { margin-top: 17px; padding: 14px 0; border-top: 1px solid var(--line); }
+#verification-note { margin: 6px 0 10px; }
+.email-verification button { margin: 0; }

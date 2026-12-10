@@ -13,6 +13,8 @@ const expectedFields = [
   [5, 'customers', ['role']],
   [6, 'slots', ['withdrawn_at']],
   [7, 'sign_in_attempts', ['identifier_hash', 'attempts', 'ends_at']],
+  [8, 'customers', ['email_verified_at', 'email_verification_required']],
+  [8, 'email_verification_tokens', ['customer_id', 'token_hash', 'issued_at', 'expires_at']],
 ];
 
 const expectedObjects = [
