@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
@@ -41,6 +42,9 @@ const scheduleErrors = {
 };
 
 const sessionCookieName = 'syncslot_session';
+const minimumPasswordLength = 15;
+const maximumPasswordBytes = 256;
+const minimumResetResponseTime = 60;
 
 const headers = {
   'Cache-Control': 'no-store',
@@ -59,10 +63,10 @@ class RequestError extends Error {
 export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
   demoData = true,
-  deliverVerification,
+  deliverAccountMessage,
 } = {}) {
   const store = await openStore(databasePath, { demoData });
-  const emailVerificationAvailable = Boolean(deliverVerification);
+  const emailVerificationAvailable = Boolean(deliverAccountMessage);
   const profile = (customer) => customer ? { ...customer, emailVerificationAvailable } : null;
   const server = createServer(async (request, response) => {
     try {
@@ -91,7 +95,9 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (request.method === 'GET') {
           const customer = store.customers.current(token);
           if (!customer && token !== null) setSessionCookie(response, '', 0, secureCookies);
-          return sendJson(response, 200, { customer: profile(customer) });
+          const account = { customer: profile(customer) };
+          if (emailVerificationAvailable) account.passwordResetAvailable = true;
+          return sendJson(response, 200, account);
         }
         if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
 
@@ -120,7 +126,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
           return sendJson(response, 200, { customer: profile(store.customers.current(token)) });
         }
 
-        if (!deliverVerification) {
+        if (!deliverAccountMessage) {
           throw new RequestError(503, 'verification_unavailable', 'Email verification is unavailable on this server.');
         }
         const delivery = store.customers.requestEmailVerification(customer.id);
@@ -131,12 +137,48 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (!delivery.token) return sendJson(response, 200, { status: 'already_verified' });
 
         try {
-          await deliverVerification({ email: customer.email, ...delivery });
+          await deliverAccountMessage({ purpose: 'verify', email: customer.email, ...delivery });
         } catch {
           console.error('Email verification delivery failed.');
           throw new RequestError(503, 'verification_unavailable', 'Could not prepare the verification message. Try again in a minute.');
         }
         return sendJson(response, 202, { status: 'prepared' });
+      }
+
+      if (path === '/api/account/password-reset') {
+        if (request.method !== 'POST' && request.method !== 'PUT') return methodNotAllowed(response, 'POST, PUT');
+        requireSameOrigin(request);
+        const body = await readJson(request);
+
+        if (request.method === 'PUT') {
+          const { token, password } = body ?? {};
+          if (typeof password !== 'string' || [...password].length < minimumPasswordLength
+            || Buffer.byteLength(password, 'utf8') > maximumPasswordBytes) {
+            throw new RequestError(400, 'invalid_new_password', 'Use at least 15 characters and up to 256 UTF-8 bytes.');
+          }
+          if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token) || !await store.customers.resetPassword(token, password)) {
+            throw new RequestError(400, 'invalid_reset_link', 'This password reset link is invalid or has expired. Request a new one.');
+          }
+          return sendJson(response, 200, { status: 'password_changed' });
+        }
+
+        if (!deliverAccountMessage) {
+          throw new RequestError(503, 'password_reset_unavailable', 'Password recovery is currently unavailable.');
+        }
+        const email = normalizeEmail(body?.email);
+        if (!email) throw new RequestError(400, 'invalid_email', 'Enter a valid email address.');
+
+        const minimumWait = delay(minimumResetResponseTime);
+        const delivery = store.customers.requestPasswordReset(email);
+        if (delivery) {
+          try {
+            await deliverAccountMessage({ purpose: 'reset', email, ...delivery });
+          } catch {
+            console.error('Password reset delivery failed.');
+          }
+        }
+        await minimumWait;
+        return sendJson(response, 202, { status: 'accepted' });
       }
 
       if (path === '/api/session') {
@@ -313,7 +355,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
 
       if (error instanceof CredentialsBusy) {
         response.setHeader('Retry-After', '1');
-        return sendJson(response, 503, { error: 'auth_busy', message: 'Sign-in is busy. Please try again.' });
+        return sendJson(response, 503, { error: 'auth_busy', message: 'Account requests are busy. Please try again.' });
       }
 
       if (isDatabaseBusy(error)) {
@@ -390,12 +432,12 @@ async function readCredentials(request, registering = false) {
   const email = normalizeEmail(body?.email);
   const password = typeof body?.password === 'string' ? body.password : '';
 
-  if (!email || !password || Buffer.byteLength(password, 'utf8') > 256) {
+  if (!email || !password || Buffer.byteLength(password, 'utf8') > maximumPasswordBytes) {
     throw new RequestError(400, 'invalid_credentials_input', 'Enter a valid email and a password of up to 256 UTF-8 bytes.');
   }
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
-  if (registering && (!name || name.length > 100 || [...password].length < 15)) {
+  if (registering && (!name || name.length > 100 || [...password].length < minimumPasswordLength)) {
     throw new RequestError(400, 'invalid_registration', 'Enter your name and use a password of at least 15 characters.');
   }
   return { email, password, name };
@@ -434,8 +476,8 @@ function sendJson(response, status, content) {
 
 async function startServer() {
   const { host, port, databasePath, secureCookies, demoData, mailOutbox } = readServerConfig();
-  const deliverVerification = mailOutbox && await createMailOutbox(mailOutbox);
-  const server = await createApp(databasePath, { secureCookies, demoData, deliverVerification });
+  const deliverAccountMessage = mailOutbox && await createMailOutbox(mailOutbox);
+  const server = await createApp(databasePath, { secureCookies, demoData, deliverAccountMessage });
   try {
     const listening = once(server, 'listening');
     server.listen(port, host);
