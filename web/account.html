@@ -37,7 +37,10 @@
         <p id="password-hint" class="account-note" hidden>Use at least 15 characters.</p>
         <button id="submit-credentials" class="primary" type="submit">Sign in</button>
       </form>
-      <button id="toggle-auth" class="text-button" type="button">Create an account</button>
+      <div class="account-actions">
+        <button id="toggle-auth" class="text-button" type="button">Create an account</button>
+        <a id="forgot-password" class="text-button" href="/reset" hidden>Forgot password?</a>
+      </div>
     </section>
 
     <section class="panel" aria-labelledby="history-title" id="history-panel" hidden>
