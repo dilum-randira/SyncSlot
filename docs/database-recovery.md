@@ -18,7 +18,7 @@ npm run db -- restore data/backups/syncslot-2026-12-08.sqlite data/recovered/syn
 npm run db -- verify data/recovered/syncslot.sqlite
 ```
 
-The recovery target must be a new path. The command rejects existing database files and SQLite sidecar files at that path. It clears sessions, temporary sign-in limits, and pending verification links in the recovered copy. Verified addresses remain recorded. The source backup and running database remain available.
+The recovery target must be a new path. The command rejects existing database files and SQLite sidecar files at that path. It clears sessions, temporary sign-in and password reset limits, and pending verification and reset links in the recovered copy. Verified addresses remain recorded. The source backup and running database remain available.
 
 For a local recovery drill, start the recovered copy on another port. In a POSIX shell, run:
 

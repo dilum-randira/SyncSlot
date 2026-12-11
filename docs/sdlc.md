@@ -14,6 +14,8 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Account sessions | Customers can register, sign in and sign out. Expired sessions cannot view private history or book on an account’s behalf. | Implemented for local testing |
 | Sign-in throttling | Repeated unsuccessful sign-ins share an account-level attempt limit across processes and restarts. | Cross-process and browser checks passed |
 | Email verification | New accounts in verification mode must complete an expiring, single-use verification link before using the account. | Verified with local delivery, cross-process tests and Chromium |
+| Password recovery | A verified customer can use an expiring link once to change their password. Existing sessions end and booking history remains available after sign-in. | Verified with the local outbox and cross-process tests |
+| Production email delivery | The release host sends verification and recovery messages through a configured provider and verifies delivery, failure handling and client request limits. | Pending |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
@@ -53,9 +55,15 @@ Batch publication uses one immediate SQLite write transaction for up to 31 inclu
 
 ## Deployment and recovery
 
-The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in windows, and pending verification links. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
+The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in and reset windows, and pending verification and recovery links. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
 
 The [deployment guide](deployment.md) documents the single-host startup configuration. Disable demo seeding for an operator-managed deployment. Health checks distinguish the HTTP process from database readiness. The process test drains an in-flight reservation on shutdown and checks that the booking survives restart.
+
+## Account recovery
+
+Reset requests share a one-minute cooldown per normalized address across app processes. The database stores hashes of the address and the token in the temporary recovery tables. The 30-minute link is replaced when a new one is issued. Only a verified address can receive a link, and the API returns the same accepted response for eligible, unknown, unverified and recently requested addresses.
+
+A single SQLite transaction consumes the link, updates the password and revokes that account’s sessions. Sign-in rechecks the stored credential under the write lock before issuing a session so an earlier password check cannot issue a session after the reset. The next milestone is provider-backed delivery for both account flows and rehearsal on an authorized staging host. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
 
 ## Increment workflow
 
