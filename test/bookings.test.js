@@ -932,6 +932,147 @@ test('email verification protects new accounts and consumes a valid link only on
   assert.equal(owned.body.bookings[0].id, created.body.id);
 });
 
+test('password recovery accepts requests uniformly and changes credentials only once across processes', { timeout: 20_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const endpoint = '/api/account/password-reset';
+  const disabled = await fixture.start();
+  const legacy = 'legacyreset@example.test';
+  const legacyCookie = await registerCustomer(disabled.url, 'legacyreset');
+  assert.equal((await requestJson(disabled.url, '/api/account', 'GET')).body.passwordResetAvailable, undefined);
+  assert.equal((await requestJson(disabled.url, endpoint, 'POST', { email: legacy })).status, 503);
+  await disabled.stop();
+
+  const directory = join(dirname(fixture.path), 'mail-outbox');
+  const publicUrl = 'https://rooms.example.test';
+  const configuration = { SYNCSLOT_MAIL_OUTBOX: directory, SYNCSLOT_PUBLIC_URL: publicUrl };
+  const [first, second] = await Promise.all([fixture.start(false, configuration), fixture.start(false, configuration)]);
+  const email = 'resetowner@example.test';
+  const password = 'a long test password 1';
+  const owner = await registerCustomer(first.url, 'resetowner');
+  const pending = await registerCustomer(first.url, 'pendingreset');
+  assert.equal((await requestJson(first.url, '/api/account', 'GET')).body.passwordResetAvailable, true);
+
+  const messages = new Set();
+  async function nextMessage() {
+    const unread = (await readdir(directory)).filter((file) => !messages.has(file));
+    assert.equal(unread.length, 1);
+    messages.add(unread[0]);
+    const messagePath = join(directory, unread[0]);
+    if (process.platform !== 'win32') assert.equal((await stat(messagePath)).mode & 0o777, 0o600);
+    const message = JSON.parse(await readFile(messagePath, 'utf8'));
+    assert.equal(message.to, email);
+    assert.equal(new URL(message.link).origin, publicUrl);
+    return message;
+  }
+  async function nextResetToken() {
+    const message = await nextMessage();
+    const link = new URL(message.link);
+    assert.equal(link.pathname, '/reset');
+    assert.equal(link.search, '');
+    assert.equal(message.subject, 'Reset your SyncSlot password');
+    assert.ok(Date.parse(message.expiresAt) > Date.now());
+    const token = new URLSearchParams(link.hash.slice(1)).get('reset');
+    assert.match(token, /^[0-9a-f]{64}$/);
+    return token;
+  }
+  const verification = '/api/account/email-verification';
+  assert.equal((await requestJson(first.url, verification, 'POST', {}, owner)).status, 202);
+  const verificationLink = new URL((await nextMessage()).link);
+  const verificationToken = new URLSearchParams(verificationLink.hash.slice(1)).get('verify');
+  const verified = await requestJson(second.url, verification, 'PUT', { token: verificationToken }, owner);
+  assert.equal(verified.status, 200);
+  const id = verified.body.customer.id;
+  const login = (url, secret = password) => requestJson(url, '/api/session', 'POST', { email, password: secret });
+  const ownerLogin = await login(second.url);
+  assert.equal(ownerLogin.status, 200);
+  const otherSession = ownerLogin.setCookie.split(';')[0];
+
+  const slot = (await availability(first.url)).slots.find(isStableSlot);
+  const booked = await requestJson(first.url, '/api/bookings', 'POST', { slotId: slot.id, name: 'Reset owner' }, owner);
+  assert.equal(booked.status, 201);
+
+  const requestLink = (url, address = email) => requestJson(url, endpoint, 'POST', { email: address });
+  const newPassword = 'a new test password one';
+  const accepted = { status: 202, body: { status: 'accepted' }, setCookie: null, retryAfter: null };
+  assert.equal((await requestJson(first.url, endpoint, 'GET')).status, 405);
+  assert.equal((await requestLink(first.url, 'malformed')).status, 400);
+  assert.equal((await requestJson(first.url, endpoint, 'POST', { email }, undefined, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+
+  const replies = await Promise.all([
+    requestLink(first.url),
+    requestLink(second.url, ' RESETOWNER@EXAMPLE.TEST '),
+    requestLink(first.url, 'missingreset@example.test'),
+    requestLink(second.url, 'pendingreset@example.test'),
+    requestLink(first.url, legacy),
+  ]);
+  for (const result of replies) assert.deepEqual(result, accepted);
+  const superseded = await nextResetToken();
+  const emailDigest = createHash('sha256').update(email).digest('hex');
+  const replaceCooldown = () => {
+    const database = new DatabaseSync(fixture.path);
+    try {
+      database.prepare('UPDATE password_reset_requests SET ends_at = 0 WHERE identifier_hash = ?').run(emailDigest);
+    } finally {
+      database.close();
+    }
+  };
+  const useLink = (url, token, secret = newPassword, cookie) =>
+    requestJson(url, endpoint, 'PUT', { token, password: secret }, cookie);
+  replaceCooldown();
+  assert.deepEqual(await requestLink(second.url), accepted);
+  const expired = await nextResetToken();
+  assert.notEqual(expired, superseded);
+  const old = await useLink(first.url, superseded);
+  assert.equal(old.status, 400);
+  assert.equal(old.body.error, 'invalid_reset_link');
+
+  const database = new DatabaseSync(fixture.path);
+  try {
+    const stored = database.prepare('SELECT token_hash FROM password_reset_tokens WHERE customer_id = ?').get(id);
+    assert.equal(stored.token_hash, createHash('sha256').update(expired).digest('hex'));
+    database.prepare('UPDATE password_reset_tokens SET expires_at = 0 WHERE customer_id = ?').run(id);
+    database.prepare('INSERT INTO sign_in_attempts VALUES (?, 5, ?)').run(emailDigest, Date.now() + 60_000);
+  } finally {
+    database.close();
+  }
+  assert.deepEqual(await useLink(second.url, expired), old);
+  assert.equal((await login(first.url)).status, 429);
+
+  replaceCooldown();
+  assert.deepEqual(await requestLink(first.url), accepted);
+  const token = await nextResetToken();
+  assert.equal((await useLink(first.url, token, 'too short')).body.error, 'invalid_new_password');
+  assert.equal((await useLink(second.url, token, '🧪'.repeat(65))).body.error, 'invalid_new_password');
+
+  const proposed = [newPassword, 'another new test password'];
+  const results = await Promise.all([
+    useLink(first.url, token, proposed[0]),
+    useLink(second.url, token, proposed[1], legacyCookie),
+  ]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 400]);
+  const winner = results.findIndex(({ status }) => status === 200);
+  assert.deepEqual(results[winner], {
+    status: 200, body: { status: 'password_changed' }, setCookie: null, retryAfter: null,
+  });
+  assert.deepEqual(results[1 - winner], old);
+  assert.deepEqual(await useLink(first.url, token), old);
+  assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, owner)).status, 401);
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET', undefined, otherSession)).status, 401);
+  assert.equal((await requestJson(first.url, '/api/account', 'GET', undefined, pending)).body.customer.email, 'pendingreset@example.test');
+  assert.equal((await requestJson(second.url, '/api/bookings', 'GET', undefined, legacyCookie)).status, 200);
+
+  await Promise.all([first.stop(), second.stop()]);
+  const restarted = await fixture.start(false, configuration);
+  assert.equal((await login(restarted.url)).status, 401);
+  assert.equal((await login(restarted.url, proposed[1 - winner])).status, 401);
+  const signedIn = await login(restarted.url, proposed[winner]);
+  assert.equal(signedIn.status, 200);
+  assert.equal(signedIn.body.customer.id, id);
+  const current = signedIn.setCookie.split(';')[0];
+  const history = await requestJson(restarted.url, '/api/bookings', 'GET', undefined, current);
+  assert.equal(history.body.bookings[0].id, booked.body.id);
+});
+
 async function prepareBatchRoom(fixture, url, name, cookie) {
   await setOperatorRole(fixture, 'grant', `${name}@example.test`);
   const room = await requestJson(url, '/api/operator/rooms', 'POST', { name, location: 'Annex', capacity: 8 }, cookie);
