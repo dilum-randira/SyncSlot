@@ -15,6 +15,7 @@ export function createSignInThrottle(database) {
     RETURNING ends_at AS endsAt
   `);
   const current = database.prepare('SELECT ends_at AS endsAt FROM sign_in_attempts WHERE identifier_hash = ?');
+  const clearEmail = database.prepare('DELETE FROM sign_in_attempts WHERE identifier_hash = ?');
   const clearWindow = database.prepare('DELETE FROM sign_in_attempts WHERE identifier_hash = ? AND ends_at = ?');
   const clearExpired = database.prepare(`
     DELETE FROM sign_in_attempts WHERE identifier_hash IN (
@@ -25,7 +26,7 @@ export function createSignInThrottle(database) {
   return {
     take(email) {
       const now = Date.now();
-      const key = createHash('sha256').update(email).digest('hex');
+      const key = identifierKey(email);
       clearExpired.run(now, cleanupBatch);
       const admitted = reserve.get({ key, nextExpiry: now + windowMilliseconds, now, limit: maxAttempts });
       if (admitted) return { key, endsAt: admitted.endsAt };
@@ -36,5 +37,12 @@ export function createSignInThrottle(database) {
     clear({ key, endsAt }) {
       clearWindow.run(key, endsAt);
     },
+    clearEmail(email) {
+      clearEmail.run(identifierKey(email));
+    },
   };
+}
+
+function identifierKey(email) {
+  return createHash('sha256').update(email).digest('hex');
 }
