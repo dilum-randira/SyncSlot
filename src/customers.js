@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { createSignInThrottle } from './sign-in-throttle.js';
 
 export const sessionLifetime = 24 * 60 * 60;
-const verificationLifetime = 30 * 60_000;
+const accountLinkLifetime = 30 * 60_000;
 const resendWindow = 60_000;
 const emailState = 'email_verified_at AS emailVerifiedAt, email_verification_required AS emailVerificationRequired';
 
@@ -33,6 +33,7 @@ export function createCustomerStore(database) {
   `);
   const insertSession = database.prepare('INSERT INTO customer_sessions VALUES (?, ?, ?)');
   const removeSession = database.prepare('DELETE FROM customer_sessions WHERE token_hash = ?');
+  const removeCustomerSessions = database.prepare('DELETE FROM customer_sessions WHERE customer_id = ?');
   const removeExpired = database.prepare('DELETE FROM customer_sessions WHERE expires_at <= ?');
   const activeCustomer = database.prepare(`
     SELECT customers.id, customers.email, display_name AS name, customers.role, ${emailState}
@@ -57,6 +58,32 @@ export function createCustomerStore(database) {
     RETURNING customer_id
   `);
   const verifyEmail = database.prepare('UPDATE customers SET email_verified_at = ? WHERE id = ?');
+
+  const removeExpiredResetRequests = database.prepare(`
+    DELETE FROM password_reset_requests WHERE identifier_hash IN (
+      SELECT identifier_hash FROM password_reset_requests WHERE ends_at <= ? ORDER BY ends_at LIMIT 64
+    )
+  `);
+  const allowResetRequest = database.prepare(`
+    INSERT INTO password_reset_requests (identifier_hash, ends_at) VALUES (?, ?)
+    ON CONFLICT(identifier_hash) DO UPDATE SET ends_at = excluded.ends_at WHERE ends_at <= ?
+    RETURNING identifier_hash
+  `);
+  const issueReset = database.prepare(`
+    INSERT INTO password_reset_tokens (customer_id, token_hash, expires_at)
+    SELECT id, ?, ? FROM customers WHERE email = ? AND email_verified_at IS NOT NULL
+    ON CONFLICT(customer_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
+    RETURNING expires_at AS expiresAt
+  `);
+  const activeReset = database.prepare('SELECT 1 FROM password_reset_tokens WHERE token_hash = ? AND expires_at > ?');
+  const takeReset = database.prepare(`
+    DELETE FROM password_reset_tokens WHERE token_hash = ? AND expires_at > ?
+    RETURNING customer_id AS customerId
+  `);
+  const updatePassword = database.prepare(`
+    UPDATE customers SET password_salt = ?, password_hash = ? WHERE id = ?
+    RETURNING email
+  `);
 
   function issueSession(customer, priorToken) {
     const token = randomBytes(32).toString('hex');
@@ -90,8 +117,12 @@ export function createCustomerStore(database) {
         const actual = await derivePassword(password, salt);
         if (!timingSafeEqual(actual, expected) || !account) return undefined;
 
-        const { id, name, role, emailVerifiedAt, emailVerificationRequired } = account;
         return transaction(database, () => {
+          // Password recovery can commit while scrypt is running.
+          const latest = byEmail.get(email);
+          if (latest?.id !== account.id || latest.salt !== account.salt || latest.hash !== account.hash) return undefined;
+
+          const { id, name, role, emailVerifiedAt, emailVerificationRequired } = latest;
           const session = issueSession({
             id, email, name, role, emailVerifiedAt, emailVerificationRequired: Boolean(emailVerificationRequired),
           }, priorToken);
@@ -104,7 +135,7 @@ export function createCustomerStore(database) {
       const now = Date.now();
       const token = randomBytes(32).toString('hex');
       const issued = issueVerification.get({
-        id, hash: hashToken(token), now, expiresAt: now + verificationLifetime, earliest: now - resendWindow,
+        id, hash: hashToken(token), now, expiresAt: now + accountLinkLifetime, earliest: now - resendWindow,
       });
       if (issued) return { token, expiresAt: issued.expiresAt };
 
@@ -117,6 +148,34 @@ export function createCustomerStore(database) {
         const now = Date.now();
         if (!takeVerification.get(id, hashToken(token), now)) return false;
         verifyEmail.run(now, id);
+        return true;
+      });
+    },
+    requestPasswordReset(email) {
+      return transaction(database, () => {
+        const now = Date.now();
+        removeExpiredResetRequests.run(now);
+        if (!allowResetRequest.get(hashToken(email), now + resendWindow, now)) return;
+
+        const token = randomBytes(32).toString('hex');
+        const issued = issueReset.get(hashToken(token), now + accountLinkLifetime, email);
+        if (issued) return { token, expiresAt: issued.expiresAt };
+      });
+    },
+    async resetPassword(token, password) {
+      const digest = hashToken(token);
+      if (!activeReset.get(digest, Date.now())) return false;
+
+      const salt = randomBytes(16);
+      const hash = await withCredentialSlot(() => derivePassword(password, salt));
+      return transaction(database, () => {
+        const reset = takeReset.get(digest, Date.now());
+        if (!reset) return false;
+
+        const { customerId } = reset;
+        const { email } = updatePassword.get(salt.toString('hex'), hash.toString('hex'), customerId);
+        removeCustomerSessions.run(customerId);
+        throttle.clearEmail(email);
         return true;
       });
     },

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Reset password · SyncSlot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/reset.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
+      <nav aria-label="Main navigation"><a class="header-link" href="/">Book a room</a></nav>
+    </div>
+  </header>
+  <main class="account-page">
+    <div class="intro"><h1>Reset password</h1></div>
+    <section class="panel auth-panel" aria-labelledby="recovery-title">
+      <h2 id="recovery-title">Request a reset link</h2>
+      <p class="notice" id="reset-status" role="status" hidden></p>
+      <form id="request-reset" method="post" hidden>
+        <label for="recovery-email">Email</label>
+        <input id="recovery-email" type="email" autocomplete="username" maxlength="254" required>
+        <button class="primary" type="submit">Request reset link</button>
+      </form>
+      <form id="change-password" method="post" hidden>
+        <label for="new-password">New password</label>
+        <input id="new-password" type="password" autocomplete="new-password" aria-describedby="recovery-hint" required>
+        <p id="recovery-hint" class="account-note">Use at least 15 characters.</p>
+        <label for="confirm-password">Confirm password</label>
+        <input id="confirm-password" type="password" autocomplete="new-password" required>
+        <button class="primary" type="submit">Change password</button>
+      </form>
+      <div class="account-actions">
+        <a id="recovery-sign-in" class="text-button" href="/account">Back to sign in</a>
+        <button id="restart-recovery" class="text-button" type="button" hidden>Request a new link</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -15,6 +15,8 @@ const expectedFields = [
   [7, 'sign_in_attempts', ['identifier_hash', 'attempts', 'ends_at']],
   [8, 'customers', ['email_verified_at', 'email_verification_required']],
   [8, 'email_verification_tokens', ['customer_id', 'token_hash', 'issued_at', 'expires_at']],
+  [9, 'password_reset_tokens', ['customer_id', 'token_hash', 'expires_at']],
+  [9, 'password_reset_requests', ['identifier_hash', 'ends_at']],
 ];
 
 const expectedObjects = [
@@ -27,6 +29,9 @@ const expectedObjects = [
   [6, 'trigger', 'slots_reject_published_overlap_insert'],
   [6, 'trigger', 'slots_reject_published_overlap_update'],
   [7, 'index', 'sign_in_attempts_by_expiry'],
+  [9, 'index', 'password_reset_tokens_by_hash'],
+  [9, 'index', 'password_reset_requests_by_expiry'],
+  [9, 'index', 'customer_sessions_by_customer'],
 ];
 
 export function verifyDatabase(path) {

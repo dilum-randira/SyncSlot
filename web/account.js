@@ -4,6 +4,7 @@ const authTitle = document.querySelector('#auth-title');
 const form = document.querySelector('#credentials');
 const submit = document.querySelector('#submit-credentials');
 const toggle = document.querySelector('#toggle-auth');
+const forgotPassword = document.querySelector('#forgot-password');
 const nameField = document.querySelector('#display-name');
 const emailField = document.querySelector('#account-email');
 const passwordField = document.querySelector('#password');
@@ -34,6 +35,7 @@ const bookingStatuses = {
 };
 
 let registering = false;
+let recoveryAvailable = false;
 let selectedCancellation;
 let verificationToken = takeTokenFromLink();
 
@@ -62,7 +64,8 @@ async function loadAccount() {
   showStatus('Loading account…');
   try {
     const response = await fetch('/api/account');
-    const { customer } = await readResponse(response);
+    const { customer, passwordResetAvailable } = await readResponse(response);
+    recoveryAvailable = Boolean(passwordResetAvailable);
     if (customer) {
       await showAccount(customer);
     } else {
@@ -84,6 +87,7 @@ function setMode(createAccount) {
   document.querySelector('#register-name').hidden = !registering;
   nameField.required = registering;
   passwordHint.hidden = !registering;
+  forgotPassword.hidden = registering || !recoveryAvailable;
   passwordField.autocomplete = registering ? 'new-password' : 'current-password';
   if (registering) {
     passwordField.minLength = 15;

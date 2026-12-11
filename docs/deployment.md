@@ -78,6 +78,17 @@ Use the URL and port where SyncSlot is running. In PowerShell set the same value
 
 Links expire after 30 minutes. Requesting a replacement after the one-minute resend window invalidates the previous link. An account created while verification is enabled must complete it before it can book while signed in. Earlier accounts and guest bookings keep their current access. [OWASP email verification guidance](https://cheatsheetseries.owasp.org/cheatsheets/Email_Validation_and_Verification_Cheat_Sheet.html#email-ownership-verification)
 
+## Test password recovery locally
+
+1. Enable the development outbox and verify an account using the steps above.
+2. Sign out, choose **Forgot password?** under **My bookings**, and enter that account’s email.
+3. Open the link in the **Reset your SyncSlot password** message, choose and confirm a new password, then sign in.
+4. Check that the previous password and sessions fail and that the booking history is still present.
+
+Only an account with a verified address receives a reset link. Earlier accounts can verify their address while signed in. Requests show the same confirmation for verified, unverified, unknown and recently requested addresses. Allow one minute before requesting again. The latest link lasts 30 minutes and can be used once. Recovery ends all sessions for that account and clears its temporary sign-in limit. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+
+Use the file outbox for local testing. Keep the directory outside publicly served paths and restrict access to it. Delete expired test messages when they are no longer needed. Before internet-facing registration, verify production email delivery, request limits at the proxy, and consistent responses under delivery failures and load.
+
 ## Stop or upgrade
 
 Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)
