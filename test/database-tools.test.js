@@ -93,6 +93,7 @@ test('recovery keeps verified addresses and invalidates any still-pending links'
   let verifiedId;
   let pendingId;
   let pendingToken;
+  let resetToken;
   try {
     const customer = (email) => store.customers.register({
       email, name: 'Recovery fixture', password: 'recovery fixture password',
@@ -104,6 +105,7 @@ test('recovery keeps verified addresses and invalidates any still-pending links'
     const first = store.customers.requestEmailVerification(verifiedId);
     pendingToken = store.customers.requestEmailVerification(pendingId).token;
     assert.equal(store.customers.confirmEmailVerification(verifiedId, first.token), true);
+    resetToken = store.customers.requestPasswordReset(verified.customer.email).token;
   } finally {
     store.close();
   }
@@ -115,7 +117,9 @@ test('recovery keeps verified addresses and invalidates any still-pending links'
     assert.ok(state.get(verifiedId).email_verified_at > 0);
     assert.equal(state.get(pendingId).email_verified_at, null);
     assert.equal(state.get(pendingId).email_verification_required, 1);
-    assert.equal(database.prepare('SELECT 1 FROM email_verification_tokens').get(), undefined);
+    for (const table of ['email_verification_tokens', 'password_reset_tokens', 'password_reset_requests']) {
+      assert.equal(database.prepare(`SELECT 1 FROM ${table}`).get(), undefined);
+    }
   } finally {
     database.close();
   }
@@ -123,6 +127,11 @@ test('recovery keeps verified addresses and invalidates any still-pending links'
   const restarted = await openStore(recovered, { demoData: false });
   try {
     assert.equal(restarted.customers.confirmEmailVerification(pendingId, pendingToken), false);
+    assert.equal(await restarted.customers.resetPassword(resetToken, 'a different recovery password'), false);
+    const signedIn = await restarted.customers.authenticate({
+      email: 'verified@example.test', password: 'recovery fixture password',
+    });
+    assert.equal(signedIn.customer.id, verifiedId);
   } finally {
     restarted.close();
   }
