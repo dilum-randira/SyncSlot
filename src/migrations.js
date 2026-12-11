@@ -120,6 +120,21 @@ const migrations = [
       expires_at INTEGER NOT NULL
     ) STRICT;
   `,
+  `
+    CREATE TABLE password_reset_tokens (
+      customer_id TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE UNIQUE INDEX password_reset_tokens_by_hash ON password_reset_tokens(token_hash);
+
+    CREATE TABLE password_reset_requests (
+      identifier_hash TEXT PRIMARY KEY,
+      ends_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX password_reset_requests_by_expiry ON password_reset_requests(ends_at);
+    CREATE INDEX customer_sessions_by_customer ON customer_sessions(customer_id);
+  `,
 ];
 
 export const schemaVersion = migrations.length;

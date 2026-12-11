@@ -16,6 +16,7 @@ export async function restoreDatabase(source, destination) {
       copy.exec('DELETE FROM customer_sessions');
       if (version >= 7) copy.exec('DELETE FROM sign_in_attempts');
       if (version >= 8) copy.exec('DELETE FROM email_verification_tokens');
+      if (version >= 9) copy.exec('DELETE FROM password_reset_tokens; DELETE FROM password_reset_requests');
       copy.exec('COMMIT');
     } finally {
       copy.close();
