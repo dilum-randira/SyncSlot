@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { isMailAddress } from './mail-message.js';
 
 export const defaultDatabasePath = resolve('data/syncslot.sqlite');
 
@@ -17,14 +18,18 @@ export function readServerConfig(env = process.env) {
     throw new Error('PORT must be a whole number from 0 to 65535.');
   }
 
+  const secureCookies = readSwitch(env, 'SYNCSLOT_SECURE_COOKIES', false);
   const mailOutbox = readMailOutbox(env);
+  const resend = readResend(env, secureCookies);
+  if (mailOutbox && resend) throw new Error('Choose either SYNCSLOT_MAIL_OUTBOX or SYNCSLOT_RESEND_API_KEY.');
   return {
     host,
     port,
     databasePath: configuredDatabasePath(env),
-    secureCookies: readSwitch(env, 'SYNCSLOT_SECURE_COOKIES', false),
+    secureCookies,
     demoData: readSwitch(env, 'SYNCSLOT_DEMO_DATA', true),
     ...(mailOutbox && { mailOutbox }),
+    ...(resend && { resend }),
   };
 }
 
@@ -39,10 +44,30 @@ function readMailOutbox(env) {
   const directory = env.SYNCSLOT_MAIL_OUTBOX;
   if (directory === undefined) return;
   if (!directory.trim()) throw new Error('SYNCSLOT_MAIL_OUTBOX must be a directory path.');
+  return { directory: resolve(directory), publicUrl: readPublicOrigin(env).origin };
+}
+
+function readResend(env, secureCookies) {
+  const apiKey = env.SYNCSLOT_RESEND_API_KEY;
+  const from = env.SYNCSLOT_MAIL_FROM;
+  if (apiKey === undefined && from === undefined) return;
+  if (!apiKey || !/^[a-z0-9_-]+$/i.test(apiKey)) {
+    throw new Error('SYNCSLOT_RESEND_API_KEY must be a Resend API key.');
+  }
+  if (!isMailAddress(from)) throw new Error('SYNCSLOT_MAIL_FROM must be a single sender email address.');
+
+  const publicUrl = readPublicOrigin(env);
+  if (publicUrl.protocol !== 'https:' || !secureCookies) {
+    throw new Error('Resend requires an HTTPS SYNCSLOT_PUBLIC_URL and SYNCSLOT_SECURE_COOKIES=1.');
+  }
+  return { apiKey, from, publicUrl: publicUrl.origin };
+}
+
+function readPublicOrigin(env) {
   const url = URL.parse(env.SYNCSLOT_PUBLIC_URL ?? '');
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.pathname !== '/'
     || url.username || url.password || url.search || url.hash) {
     throw new Error('SYNCSLOT_PUBLIC_URL must be the HTTP or HTTPS origin of SyncSlot.');
   }
-  return { directory: resolve(directory), publicUrl: url.origin };
+  return url;
 }

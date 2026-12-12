@@ -15,7 +15,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Sign-in throttling | Repeated unsuccessful sign-ins share an account-level attempt limit across processes and restarts. | Cross-process and browser checks passed |
 | Email verification | New accounts in verification mode must complete an expiring, single-use verification link before using the account. | Verified with local delivery, cross-process tests and Chromium |
 | Password recovery | A verified customer can use an expiring link once to change their password. Existing sessions end and booking history remains available after sign-in. | Verified with the local outbox and cross-process tests |
-| Production email delivery | The release host sends verification and recovery messages through a configured provider and verifies delivery, failure handling and client request limits. | Pending |
+| Production email delivery | The release host sends verification and recovery messages through a configured provider and verifies delivery, failure handling and client request limits. | Resend verified against a local stub. Live inbox and proxy checks pending |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
@@ -63,7 +63,11 @@ The [deployment guide](deployment.md) documents the single-host startup configur
 
 Reset requests share a one-minute cooldown per normalized address across app processes. The database stores hashes of the address and the token in the temporary recovery tables. The 30-minute link is replaced when a new one is issued. Only a verified address can receive a link, and the API returns the same accepted response for eligible, unknown, unverified and recently requested addresses.
 
-A single SQLite transaction consumes the link, updates the password and revokes that account’s sessions. Sign-in rechecks the stored credential under the write lock before issuing a session so an earlier password check cannot issue a session after the reset. The next milestone is provider-backed delivery for both account flows and rehearsal on an authorized staging host. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+A single SQLite transaction consumes the link, updates the password and revokes that account’s sessions. Sign-in rechecks the stored credential under the write lock before issuing a session so an earlier password check cannot issue a session after the reset. The next milestone is an authorized staging rehearsal covering live verification and reset delivery, HTTPS setup and client-based request limits. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+
+## Account mail delivery
+
+Local testing uses the file outbox. Production delivery uses Resend and requires a verified sender, an explicit HTTPS origin and secure cookies. Provider retries reuse the same key, and the public reset response does not wait for the provider. The CLI drains pending deliveries during a graceful stop. The acceptance test starts the CLI with production configuration and verifies both account emails against a local HTTP stub. [Deployment and staging checks](deployment.md#configure-account-email)
 
 ## Increment workflow
 

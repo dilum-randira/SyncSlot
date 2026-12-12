@@ -6,7 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
+import { isMailAddress } from './mail-message.js';
 import { createMailOutbox } from './mail-outbox.js';
+import { createResendDelivery } from './mail-resend.js';
 import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
@@ -47,6 +49,7 @@ const sessionCookieName = 'syncslot_session';
 const minimumPasswordLength = 15;
 const maximumPasswordBytes = 256;
 const minimumResetResponseTime = 60;
+const maxAccountDeliveries = 8;
 
 const headers = {
   'Cache-Control': 'no-store',
@@ -66,10 +69,37 @@ export async function createApp(databasePath = defaultDatabasePath, {
   secureCookies = process.env.SYNCSLOT_SECURE_COOKIES === '1',
   demoData = true,
   deliverAccountMessage,
+  deferResetDelivery = false,
 } = {}) {
   const store = await openStore(databasePath, { demoData });
   const emailVerificationAvailable = Boolean(deliverAccountMessage);
   const profile = (customer) => customer ? { ...customer, emailVerificationAvailable } : null;
+  const accountDeliveries = new Set();
+
+  function requireMailCapacity() {
+    if (accountDeliveries.size >= maxAccountDeliveries) {
+      throw new RequestError(503, 'account_mail_busy', 'Email delivery is busy. Try again in a moment.');
+    }
+  }
+
+  async function sendAccountMessage(message) {
+    const sending = Promise.resolve().then(() => deliverAccountMessage(message));
+    accountDeliveries.add(sending);
+    try {
+      await sending;
+    } finally {
+      accountDeliveries.delete(sending);
+    }
+  }
+
+  async function sendResetMessage(message) {
+    try {
+      await sendAccountMessage(message);
+    } catch {
+      console.error('Password reset delivery failed.');
+    }
+  }
+
   const server = createServer(async (request, response) => {
     try {
       const path = request.url.split('?', 1)[0];
@@ -105,6 +135,9 @@ export async function createApp(databasePath = defaultDatabasePath, {
 
         requireSameOrigin(request);
         const input = await readCredentials(request, true);
+        if (emailVerificationAvailable && !isMailAddress(input.email)) {
+          throw new RequestError(400, 'invalid_email', 'Enter a single email address.');
+        }
         const session = await store.customers.register(input, token, emailVerificationAvailable);
         if (!session) throw new RequestError(409, 'email_registered', 'An account already uses this email. Sign in to continue.');
         setSessionCookie(response, session.token, sessionLifetime, secureCookies);
@@ -131,6 +164,11 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (!deliverAccountMessage) {
           throw new RequestError(503, 'verification_unavailable', 'Email verification is unavailable on this server.');
         }
+        if (customer.emailVerifiedAt !== null) return sendJson(response, 200, { status: 'already_verified' });
+        if (!isMailAddress(customer.email)) {
+          throw new RequestError(400, 'invalid_email', 'This account address cannot receive a verification link.');
+        }
+        requireMailCapacity();
         const delivery = store.customers.requestEmailVerification(customer.id);
         if (delivery.retryAfter) {
           response.setHeader('Retry-After', String(delivery.retryAfter));
@@ -139,10 +177,10 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (!delivery.token) return sendJson(response, 200, { status: 'already_verified' });
 
         try {
-          await deliverAccountMessage({ purpose: 'verify', email: customer.email, ...delivery });
+          await sendAccountMessage({ purpose: 'verify', email: customer.email, ...delivery });
         } catch {
           console.error('Email verification delivery failed.');
-          throw new RequestError(503, 'verification_unavailable', 'Could not prepare the verification message. Try again in a minute.');
+          throw new RequestError(503, 'verification_unavailable', 'Could not deliver the verification link. Try again in a minute.');
         }
         return sendJson(response, 202, { status: 'prepared' });
       }
@@ -170,14 +208,13 @@ export async function createApp(databasePath = defaultDatabasePath, {
         const email = normalizeEmail(body?.email);
         if (!email) throw new RequestError(400, 'invalid_email', 'Enter a valid email address.');
 
+        requireMailCapacity();
         const minimumWait = delay(minimumResetResponseTime);
         const delivery = store.customers.requestPasswordReset(email);
         if (delivery) {
-          try {
-            await deliverAccountMessage({ purpose: 'reset', email, ...delivery });
-          } catch {
-            console.error('Password reset delivery failed.');
-          }
+          const sending = sendResetMessage({ purpose: 'reset', email, ...delivery });
+          // A remote mail round trip must not distinguish verified addresses from unknown ones.
+          if (!deferResetDelivery) await sending;
         }
         await minimumWait;
         return sendJson(response, 202, { status: 'accepted' });
@@ -370,6 +407,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
     }
   });
 
+  server.drainAccountMail = () => Promise.allSettled(accountDeliveries);
   server.on('close', () => store.close());
   return server;
 }
@@ -477,9 +515,11 @@ function sendJson(response, status, content) {
 }
 
 async function startServer() {
-  const { host, port, databasePath, secureCookies, demoData, mailOutbox } = readServerConfig();
-  const deliverAccountMessage = mailOutbox && await createMailOutbox(mailOutbox);
-  const server = await createApp(databasePath, { secureCookies, demoData, deliverAccountMessage });
+  const { host, port, databasePath, secureCookies, demoData, mailOutbox, resend } = readServerConfig();
+  const deliverAccountMessage = resend ? createResendDelivery(resend) : mailOutbox && await createMailOutbox(mailOutbox);
+  const server = await createApp(databasePath, {
+    secureCookies, demoData, deliverAccountMessage, deferResetDelivery: Boolean(resend),
+  });
   try {
     const listening = once(server, 'listening');
     server.listen(port, host);
@@ -494,11 +534,12 @@ async function startServer() {
     if (stopping) return;
     stopping = true;
     const timeout = setTimeout(() => {
-      console.error('SyncSlot could not finish active requests before the shutdown deadline.');
+      console.error('SyncSlot could not finish active requests and account mail before the shutdown deadline.');
       process.exit(1);
     }, 10_000).unref();
 
-    server.close((error) => {
+    server.close(async (error) => {
+      await server.drainAccountMail();
       clearTimeout(timeout);
       if (error) {
         console.error(`SyncSlot shutdown failed. ${error.message}`);

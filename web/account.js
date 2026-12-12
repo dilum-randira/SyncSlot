@@ -180,7 +180,7 @@ async function verifyAddress(method, body) {
   sendVerification.disabled = true;
   confirmVerification.disabled = true;
   signOut.disabled = true;
-  showStatus(method === 'POST' ? 'Preparing verification link…' : 'Verifying email…');
+  showStatus(method === 'POST' ? 'Requesting verification link…' : 'Verifying email…');
   try {
     const response = await fetch('/api/account/email-verification', {
       method,
@@ -197,7 +197,7 @@ async function verifyAddress(method, body) {
       await loadAccount();
       showStatus('This email is already verified.');
     } else {
-      showStatus('Verification message prepared. Open its link to continue.');
+      showStatus('Verification link requested. Open the link to continue.');
     }
   } catch (error) {
     showStatus(error.message, true);
