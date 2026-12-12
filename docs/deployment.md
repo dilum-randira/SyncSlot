@@ -59,9 +59,36 @@ SyncSlot allows five credential checks per normalized email address in a five-mi
 
 For an internet-facing rollout, also verify client-based request limits at the reverse proxy. The application limit applies to one submitted address at a time. [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)
 
+## Configure account email
+
+SyncSlot can send verification and password reset links through Resend. Verify a sending domain you control and keep click tracking disabled for that domain so account links go directly to SyncSlot. Use a sending-only API key scoped to the sending domain. [Resend domain guide](https://resend.com/docs/dashboard/domains/introduction) · [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+
+Inject `SYNCSLOT_RESEND_API_KEY` through the service manager’s secret configuration. Use the same sender, origin and cookie settings for every process serving the deployment.
+
+```sh
+export SYNCSLOT_MAIL_FROM=accounts@mail.example.com
+export SYNCSLOT_PUBLIC_URL=https://rooms.example.com
+export SYNCSLOT_SECURE_COOKIES=1
+export SYNCSLOT_DEMO_DATA=0
+node src/server.js
+```
+
+Set the sender to a single mailbox on the verified domain and the public URL to SyncSlot’s HTTPS origin. Leave `SYNCSLOT_MAIL_OUTBOX` unset in this mode. The process rejects incomplete mail configuration before opening its database.
+
+SyncSlot makes at most two attempts per message. Each attempt has a two-second timeout, and transient failures reuse the original idempotency key. It respects short provider retry windows within the shutdown deadline. Anonymous reset requests return before remote delivery completes. A hard restart may interrupt a pending message. Users can request another link after the one-minute cooldown. [Resend idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys) · [Resend rate limits](https://resend.com/docs/api-reference/rate-limit)
+
+### Rehearse mail delivery on staging
+
+1. Sign up with an authorized test mailbox and request a verification link. In the delivered message, check the HTTPS hostname and open the link to verify the account.
+2. Sign out, request a reset, and check that the latest message changes the password once. Sign in again and check that existing bookings are still present.
+3. Check service logs and provider delivery status if a message is missing. In staging, simulate a provider failure with a deliberately invalid test key, check that verification reports a retryable error and that recovery still returns its generic response, then restore the staging key.
+4. Check that reverse proxy limits apply to a client sending repeated registration, sign-in and reset requests. An exhausted per-process mail capacity returns a generic HTTP 503 for both known and unknown reset addresses.
+
+The local suite uses a stub provider. A live inbox and the release host's rate limits still need verification.
+
 ## Test email verification locally
 
-Enable the development outbox and give links a fixed origin. The application writes messages to local JSON files. Production mail delivery remains a release task.
+Enable the development outbox and give links a fixed origin. The application writes messages to local JSON files. Leave the Resend key and sender unset in this mode.
 
 ```sh
 export SYNCSLOT_MAIL_OUTBOX=data/mail-outbox
@@ -91,4 +118,4 @@ Use the file outbox for local testing. Keep the directory outside publicly serve
 
 ## Stop or upgrade
 
-Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)
+Start `node src/server.js` directly under the service manager so the Node process receives shutdown signals. On a POSIX host, send SIGTERM to stop accepting new connections and give active requests and pending mail up to 10 seconds to finish. For an interactive process, use Ctrl+C. After shutdown, use the [database recovery guide](database-recovery.md) for backups, restores and database cutover. [Node.js HTTP server reference](https://nodejs.org/download/release/v24.11.0/docs/api/http.html#serverclosecallback)
