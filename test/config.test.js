@@ -36,7 +36,13 @@ test('invalid deployment settings stop the process before creating a database', 
 
   await assert.rejects(run(process.execPath, [command], {
     cwd,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: 'live.sqlite', SYNCSLOT_SECURE_COOKIES: '0', SYNCSLOT_DEMO_DATA: 'yes' },
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1', PORT: '0', SYNCSLOT_DB: 'live.sqlite',
+      SYNCSLOT_SECURE_COOKIES: '0', SYNCSLOT_DEMO_DATA: 'yes',
+      SYNCSLOT_MAIL_OUTBOX: undefined, SYNCSLOT_PUBLIC_URL: undefined,
+      SYNCSLOT_RESEND_API_KEY: undefined, SYNCSLOT_MAIL_FROM: undefined,
+    },
   }), (error) => error.code === 1 && /startup failed.*SYNCSLOT_DEMO_DATA/.test(error.stderr));
   assert.deepEqual(await readdir(cwd), []);
 });

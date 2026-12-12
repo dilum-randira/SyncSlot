@@ -1146,6 +1146,8 @@ async function startServer(path, cleanup, secure, overrides) {
       SYNCSLOT_DEMO_DATA: '1',
       SYNCSLOT_MAIL_OUTBOX: undefined,
       SYNCSLOT_PUBLIC_URL: undefined,
+      SYNCSLOT_RESEND_API_KEY: undefined,
+      SYNCSLOT_MAIL_FROM: undefined,
       ...overrides,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
