@@ -32,7 +32,7 @@ $env:PORT = '3001'
 node src/server.js
 ```
 
-For a TLS-terminating reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` in the service environment and direct users to the proxy’s HTTPS URL.
+For a TLS-terminating reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` in the service environment and direct users to the proxy’s HTTPS URL. [NGINX setup and staging acceptance suite](staging.md)
 
 ## Verify the running service
 
@@ -84,7 +84,7 @@ SyncSlot makes at most two attempts per message. Each attempt has a two-second t
 3. Check service logs and provider delivery status if a message is missing. In staging, simulate a provider failure with a deliberately invalid test key, check that verification reports a retryable error and that recovery still returns its generic response, then restore the staging key.
 4. Check that reverse proxy limits apply to a client sending repeated registration, sign-in and reset requests. An exhausted per-process mail capacity returns a generic HTTP 503 for both known and unknown reset addresses.
 
-The local suite uses a stub provider. A live inbox and the release host's rate limits still need verification.
+The local suite checks the provider adapter with an HTTP stub and the proxy limits through NGINX. Live inbox delivery and rate limits on the release host still need verification.
 
 ## Test email verification locally
 

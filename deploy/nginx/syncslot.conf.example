@@ -1,0 +1,24 @@
+# Install in an include read by NGINX's http context.
+include /etc/nginx/syncslot/account-limits.conf;
+
+upstream syncslot_app {
+    server 127.0.0.1:3001;
+    server 127.0.0.1:3002;
+    keepalive 16;
+}
+
+server {
+    listen 80;
+    server_name rooms.example.com;
+    return 308 https://rooms.example.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name rooms.example.com;
+    ssl_certificate /etc/nginx/syncslot/fullchain.pem;
+    ssl_certificate_key /etc/nginx/syncslot/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    include /etc/nginx/syncslot/site-routes.conf;
+}

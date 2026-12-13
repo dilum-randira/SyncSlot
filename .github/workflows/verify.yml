@@ -17,3 +17,18 @@ jobs:
         with:
           node-version: '24'
       - run: npm test
+
+  staging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install NGINX and OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y nginx openssl
+      - run: npm run test:staging
+        env:
+          NGINX_BIN: /usr/sbin/nginx
