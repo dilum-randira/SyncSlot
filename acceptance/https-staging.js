@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { startStaging } from './staging-fixture.js';
 
 test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
@@ -78,4 +85,110 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.equal(appLimit.body.error, 'sign_in_throttled');
     assert.ok(Number(appLimit.headers['retry-after']) > 6);
   });
+
+  await t.test('verifies accounts, races one booking across both workers and manages the result', async (t) => {
+    const password = 'a long staging password';
+    const customerEmail = 'staging-customer@example.test';
+    const operatorEmail = 'staging-operator@example.test';
+    const request = (path, options) => staging.request(path, { localAddress: '127.0.0.10', ...options });
+
+    async function enroll(email, name) {
+      const account = await request('/api/account', { method: 'POST', body: { email, name, password } });
+      assert.equal(account.status, 201);
+      const cookie = account.headers['set-cookie'][0];
+      assert.match(cookie, /; HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/);
+      const headers = { Cookie: cookie.split(';', 1)[0] };
+      const path = '/api/account/email-verification';
+      assert.equal((await request(path, { method: 'POST', body: {}, headers })).status, 202);
+      const token = await readToken(staging, email, '/account', 'verify');
+      const verified = await request(path, { method: 'PUT', body: { token }, headers });
+      assert.equal(verified.status, 200);
+      return headers;
+    }
+
+    const operator = await enroll(operatorEmail, 'Staging operator');
+    const customer = await enroll(customerEmail, 'Staging customer');
+    const operatorCli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
+    await promisify(execFile)(process.execPath, [operatorCli, 'grant', operatorEmail], {
+      env: { ...process.env, SYNCSLOT_DB: staging.databasePath },
+    });
+    const room = await request('/api/operator/rooms', {
+      method: 'POST', headers: operator, body: { name: 'Staging meeting room', location: 'First floor', capacity: 6 },
+    });
+    assert.equal(room.status, 201);
+    const startsAt = new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 86_400_000).toISOString();
+    const slot = await request(`/api/operator/rooms/${room.body.room.id}/slots`, {
+      method: 'POST', headers: operator, body: { startsAt },
+    });
+    assert.equal(slot.status, 201);
+    const { id: slotId } = slot.body.slot;
+    const before = await request('/api/availability');
+    assert.equal(before.body.slots.find(({ id }) => id === slotId).available, true);
+
+    const bookings = '/api/bookings';
+    const book = (key) => request(bookings, {
+      method: 'POST', headers: { ...customer, 'Idempotency-Key': key }, body: { slotId, name: 'Staging customer' },
+    });
+    const keys = Array.from({ length: 30 }, () => randomUUID());
+    const results = await Promise.all(keys.map(book));
+    const winner = results.findIndex(({ status }) => status === 201);
+    assert.equal(results.filter(({ status }) => status === 201).length, 1);
+    assert.equal(results.filter(({ status, body }) => status === 409 && body.error === 'slot_taken').length, 29);
+    const receipt = results[winner].body;
+    const log = (await readFile(staging.accessLog, 'utf8')).split('\n');
+    for (const address of staging.addresses) {
+      assert.ok(log.some((line) => line.startsWith('POST /api/bookings ') && line.endsWith(' ' + address)));
+    }
+    const database = new DatabaseSync(staging.databasePath, { readOnly: true });
+    try {
+      const owners = database.prepare('SELECT id FROM bookings WHERE slot_id = ? AND cancelled_at IS NULL').all(slotId);
+      assert.deepEqual(owners.map(({ id }) => id), [receipt.id]);
+    } finally {
+      database.close();
+    }
+    t.diagnostic('30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts.');
+
+    const replay = await book(keys[winner]);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.headers['idempotency-replayed'], 'true');
+    assert.deepEqual(replay.body, receipt);
+    const cancelled = await request(`${bookings}/${receipt.id}/cancellation`, { method: 'PUT', headers: customer });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.id, receipt.id);
+    assert.ok(Number.isFinite(Date.parse(cancelled.body.cancelledAt)));
+    const cancelledReplay = await book(keys[winner]);
+    assert.equal(cancelledReplay.status, 200);
+    assert.equal(cancelledReplay.body.cancelledAt, cancelled.body.cancelledAt);
+    const replacement = await book(randomUUID());
+    assert.equal(replacement.status, 201);
+    assert.notEqual(replacement.body.id, receipt.id);
+
+    const reset = '/api/account/password-reset';
+    assert.equal((await request(reset, { method: 'POST', body: { email: customerEmail } })).status, 202);
+    const token = await readToken(staging, customerEmail, '/reset', 'reset');
+    const newPassword = 'a different staging password';
+    assert.equal((await request(reset, { method: 'PUT', body: { token, password: newPassword } })).status, 200);
+    assert.equal((await request(bookings, { headers: customer })).status, 401);
+    const signedIn = await request('/api/session', { method: 'POST', body: { email: customerEmail, password: newPassword } });
+    assert.equal(signedIn.status, 200);
+    const history = await request(bookings, {
+      headers: { Cookie: signedIn.headers['set-cookie'][0].split(';', 1)[0] },
+    });
+    assert.equal(history.status, 200);
+    const statuses = Object.fromEntries(history.body.bookings.map(({ id, status }) => [id, status]));
+    assert.deepEqual(statuses, { [receipt.id]: 'cancelled', [replacement.body.id]: 'upcoming' });
+  });
 });
+
+async function readToken(staging, email, path, purpose) {
+  for (const file of await readdir(staging.outbox)) {
+    const message = JSON.parse(await readFile(join(staging.outbox, file), 'utf8'));
+    const link = new URL(message.link);
+    if (message.to !== email || link.pathname !== path) continue;
+    assert.equal(link.origin, staging.publicUrl);
+    const token = new URLSearchParams(link.hash.slice(1)).get(purpose);
+    assert.match(token, /^[0-9a-f]{64}$/);
+    return token;
+  }
+  assert.fail(`No ${purpose} message in the staging outbox.`);
+}
