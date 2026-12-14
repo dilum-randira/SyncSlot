@@ -30,6 +30,23 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.match(homepage.headers['content-security-policy'], /frame-ancestors 'none'/);
   });
 
+  await t.test('closes the HTTPS entry point during maintenance and reopens without a proxy restart', async () => {
+    await staging.setMaintenance(true);
+    try {
+      const blocked = await staging.request('/api/bookings', { method: 'POST', body: {} });
+      assert.equal(blocked.status, 503);
+      assert.equal(blocked.body.error, 'maintenance');
+      assert.equal(blocked.headers['retry-after'], '60');
+      assert.equal(blocked.headers['cache-control'], 'no-store');
+      assert.equal((await staging.request('/readyz')).status, 503);
+      const workers = await staging.backendReadiness();
+      assert.deepEqual(workers.map(({ status }) => status), [200, 200]);
+    } finally {
+      await staging.setMaintenance(false);
+    }
+    assert.equal((await staging.request('/readyz')).status, 200);
+  });
+
   await t.test('limits account writes per connection address while preserving application responses', async () => {
     const routes = [
       { path: '/api/account?source=staging', burst: 5 },
