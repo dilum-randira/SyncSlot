@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { createServer } from 'node:net';
@@ -31,6 +31,7 @@ export async function startStaging(t) {
   const publicUrl = `https://${loopback}:${httpsPort}`;
   const databasePath = join(directory, 'syncslot.sqlite');
   const outbox = join(directory, 'outbox');
+  const maintenanceFile = join(directory, 'maintenance.on');
   const certificate = join(directory, 'fullchain.pem');
 
   await run('openssl', [
@@ -49,10 +50,10 @@ export async function startStaging(t) {
     return process;
   }
 
-  async function startBackend() {
+  async function startBackend(path, port = 0) {
     const app = start(process.execPath, [join(root, 'src/server.js')], {
       env: {
-        ...process.env, HOST: loopback, PORT: '0', SYNCSLOT_DB: databasePath, SYNCSLOT_DEMO_DATA: '0',
+        ...process.env, HOST: loopback, PORT: String(port), SYNCSLOT_DB: path, SYNCSLOT_DEMO_DATA: '0',
         SYNCSLOT_SECURE_COOKIES: '1', SYNCSLOT_PUBLIC_URL: publicUrl, SYNCSLOT_MAIL_OUTBOX: outbox,
         SYNCSLOT_RESEND_API_KEY: undefined, SYNCSLOT_MAIL_FROM: undefined,
       },
@@ -64,10 +65,36 @@ export async function startStaging(t) {
     ]);
     const address = line.match(/^SyncSlot listening at http:\/\/(127\.0\.0\.1:\d+)$/)?.[1];
     if (!address) throw new Error(`Unexpected startup output: ${line}`);
-    return address;
+    app.address = address;
+    return app;
   }
 
-  const addresses = await Promise.all([startBackend(), startBackend()]);
+  let backends = await Promise.all([startBackend(databasePath), startBackend(databasePath)]);
+  const addresses = backends.map(({ address }) => address);
+  const ports = addresses.map((address) => Number(address.split(':')[1]));
+
+  async function setMaintenance(enabled) {
+    if (enabled) await writeFile(maintenanceFile, '');
+    else await unlink(maintenanceFile);
+  }
+
+  async function stopBackends() {
+    for (const { child } of backends) child.kill('SIGTERM');
+    await Promise.all(backends.map(async ({ exited, diagnostics }) => {
+      const [code, signal] = await exited;
+      if (code !== 0) throw new Error('SyncSlot did not stop cleanly: ' + (signal ?? code) + ' ' + diagnostics);
+    }));
+    backends = [];
+  }
+
+  async function startRecoveredBackends(path) {
+    if (backends.length) throw new Error('Stop both workers before starting the recovered database.');
+    backends = await Promise.all(ports.map((port) => startBackend(path, port)));
+  }
+
+  function backendReadiness() {
+    return Promise.all(ports.map((port) => send(httpRequest, port, '/readyz')));
+  }
   const accessLog = join(directory, 'access.log');
   const config = await writeProxyConfig(directory, httpPort, httpsPort, addresses, accessLog);
   const args = ['-p', directory + '/', '-c', config];
@@ -85,7 +112,10 @@ export async function startStaging(t) {
     if (proxy.child.exitCode !== null) throw new Error(`NGINX exited: ${proxy.diagnostics}`);
     try {
       if ((await request('/readyz')).status === 200) {
-        return { publicUrl, request, redirect, databasePath, outbox, addresses, accessLog };
+        return {
+          publicUrl, request, redirect, databasePath, outbox, addresses, accessLog,
+          setMaintenance, stopBackends, startRecoveredBackends, backendReadiness,
+        };
       }
     } catch (error) {
       if (error.code !== 'ECONNREFUSED') throw error;
@@ -113,7 +143,7 @@ async function writeProxyConfig(directory, httpPort, httpsPort, addresses, acces
   await Promise.all(['account-limits.conf', 'site-routes.conf'].map((name) =>
     copyFile(join(example, name), join(directory, name))));
   const site = (await readFile(join(example, 'syncslot.conf.example'), 'utf8'))
-    .replace(/\/etc\/nginx\/syncslot\/([^;\s]+)/g, (_path, name) => JSON.stringify(join(directory, name)))
+    .replace(/\/etc\/nginx\/syncslot\/([^;)\s]+)/g, (_path, name) => JSON.stringify(join(directory, name)))
     .replace('127.0.0.1:3001', addresses[0])
     .replace('127.0.0.1:3002', addresses[1])
     .replace('listen 80;', `listen ${loopback}:${httpPort};`)

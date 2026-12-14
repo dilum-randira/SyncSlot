@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "test:staging": "node --test acceptance/https-staging.js",
+    "test:staging": "node --test acceptance/https-staging.js acceptance/recovery.js",
     "operator": "node src/operator-cli.js",
     "db": "node src/database-cli.js"
   }

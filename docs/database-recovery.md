@@ -36,12 +36,16 @@ npm start
 
 Sign in at `http://127.0.0.1:3001/account` and confirm that the expected history and booking references are present. Use a separate browser profile or private window for the drill to keep its session cookie separate from the original instance.
 
-## Switch a deployment to a recovered copy
+## Switch both workers to a recovered copy
 
-1. Record the backup’s date and confirm which reservations were made after that backup.
-2. Verify the recovered copy and complete the drill above.
-3. Stop the drill server and all application processes using the original database.
-4. Set `SYNCSLOT_DB` to the recovered path on each application process and restart them. Keep the original database files for reconciliation.
-5. Sign in again, check booking history, and verify that the same slot cannot be confirmed twice.
+Start with a verified backup and complete a rehearsal using disposable files. Run `npm run test:staging` on Linux to exercise the cutover through the shipped HTTPS proxy. [Staging setup](staging.md)
 
-To verify the exact recovery behavior in a fresh checkout, run `npm test`. The online recovery test exercises two live processes, signed-in bookings, cancellation, replay, and competing requests after restore.
+1. Create the empty marker file `/etc/nginx/syncslot/maintenance.on` on the proxy host and confirm that the public HTTPS endpoint returns HTTP 503 with `Retry-After`. The supplied site checks the marker on each request.
+2. Stop both SyncSlot workers gracefully and wait for them to exit. Pause other processes that can write to the live database. For a planned cutover, take a final backup after all writers stop so it includes bookings made since the earlier online backup.
+3. Restore the chosen backup into a fresh destination and verify it. When recovering from an older backup, account for reservations and cancellations recorded after it before reopening service. Keep the original database and the final backup for reconciliation.
+4. Set both workers’ `SYNCSLOT_DB` to the same absolute recovered path. Restart them on their existing ports with maintenance still active. Check that each worker returns HTTP 200 on `/readyz` through its loopback address.
+5. Remove the marker and check `/readyz` through HTTPS. Sign in again, compare expected booking references and history, and verify a receipt replay. Run the booking race only against disposable inventory.
+
+If a recovered worker fails readiness, keep maintenance active. Before reopening, you can stop both recovered workers and restart both on the intact original path when that database is suitable for service. Once the recovered database has accepted new writes, reconcile those writes before switching back to an older copy.
+
+The rehearsal proves that a booking made after the online snapshot appears in the final backup. On the recovered database, the restore invalidates the old session and pending reset link, the same booking reference replays, and competing requests produce one confirmed booking. Writes made after reopening are isolated to the recovered database.
