@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -97,6 +98,22 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   assert.deepEqual(replay.body, late.body);
   assert.deepEqual(activeBookings(recovered, availableSlot), []);
   t.diagnostic('The final backup captured the booking committed after the online snapshot.');
+
+  const logOffset = (await readFile(staging.accessLog, 'utf8')).length;
+  const attempts = await Promise.all(Array.from({ length: 30 }, () => book(availableSlot, randomUUID(), session)));
+  const confirmed = attempts.filter(({ status }) => status === 201);
+  const conflicts = attempts.filter(({ status, body }) => status === 409 && body.error === 'slot_taken');
+  assert.equal(confirmed.length, 1);
+  assert.equal(conflicts.length, 29);
+
+  const proxyLog = (await readFile(staging.accessLog, 'utf8')).slice(logOffset).split('\n');
+  for (const address of staging.addresses) {
+    assert.ok(proxyLog.some((line) => line.startsWith('POST /api/bookings ') && line.endsWith(' ' + address)));
+  }
+  assert.deepEqual(activeBookings(recovered, availableSlot), [confirmed[0].body.id]);
+  assert.deepEqual(activeBookings(staging.databasePath, availableSlot), []);
+  assert.deepEqual(activeBookings(final, availableSlot), []);
+  t.diagnostic('After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts.');
 });
 
 function activeBookings(path, slotId) {
