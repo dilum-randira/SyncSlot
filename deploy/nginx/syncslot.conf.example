@@ -20,5 +20,10 @@ server {
     ssl_certificate_key /etc/nginx/syncslot/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
 
+    open_file_cache off;
+    if (-f /etc/nginx/syncslot/maintenance.on) {
+        return 503;
+    }
+
     include /etc/nginx/syncslot/site-routes.conf;
 }
