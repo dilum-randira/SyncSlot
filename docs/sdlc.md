@@ -22,7 +22,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
 | Operator scheduling | Operators can publish, withdraw and reopen upcoming slots. Overlapping published slots and withdrawal of booked inventory are rejected. | API integration tests and browser flow verified |
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
-| Database recovery | A backup taken while the service is running restores booking history, session boundaries, and the one-active-booking rule. | Verified with two processes and the recovery CLI |
+| Database recovery | A verified final backup preserves booking history and the one-active-booking rule after both workers restart on a recovered database. Public writes pause during cutover. | Verified with the recovery CLI and local HTTPS cutover. Release-host rehearsal pending |
 | Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
 | Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
 
@@ -56,7 +56,7 @@ Batch publication uses one immediate SQLite write transaction for up to 31 inclu
 
 ## Deployment and recovery
 
-The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in and reset windows, and pending verification and recovery links. The integration suite restores a live snapshot, checks receipt replay, and reruns a booking race against the recovered data.
+The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in and reset windows, and pending verification and recovery links. The staging suite closes public HTTPS traffic, takes a final backup after both workers stop, and restarts both workers on the recovered path. It checks a booking made after the earlier backup, receipt replay, rejection of the old session and pending reset link, and the one-active-booking rule after reopening.
 
 The [deployment guide](deployment.md) documents the single-host startup configuration. Disable demo seeding for an operator-managed deployment. Health checks distinguish the HTTP process from database readiness. The process test drains an in-flight reservation on shutdown and checks that the booking survives restart. The HTTPS staging suite also covers account limits, secure cookies, operator publishing, concurrent reservation, cancellation and password recovery through the deployment proxy. [HTTPS staging guide](staging.md)
 
