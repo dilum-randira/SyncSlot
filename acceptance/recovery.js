@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { enroll, readToken } from './account-fixture.js';
+import { startStaging } from './staging-fixture.js';
+
+const run = promisify(execFile);
+const operatorCli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
+const databaseCli = fileURLToPath(new URL('../src/database-cli.js', import.meta.url));
+const bookings = '/api/bookings';
+
+test('a database cutover behind HTTPS retains the final receipts and invalidates old account links', { timeout: 25_000 }, async (t) => {
+  const staging = await startStaging(t);
+  const credentials = { email: 'cutover@example.test', name: 'Cutover rehearsal', password: 'the original staging password' };
+  const customer = await enroll(staging, staging.request, credentials);
+  const env = { ...process.env, SYNCSLOT_DB: staging.databasePath };
+  await run(process.execPath, [operatorCli, 'grant', credentials.email], { env });
+  const db = (...args) => run(process.execPath, [databaseCli, ...args], { env });
+  const directory = dirname(staging.databasePath);
+  const earlier = join(directory, 'online.sqlite');
+  const final = join(directory, 'final.sqlite');
+  const recovered = join(directory, 'recovered.sqlite');
+
+  const room = await staging.request('/api/operator/rooms', {
+    method: 'POST', headers: customer, body: { name: 'Recovery room', location: 'Test floor', capacity: 4 },
+  });
+  assert.equal(room.status, 201);
+  const schedule = '/api/operator/rooms/' + room.body.room.id + '/slots';
+  const firstHour = Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 2 * 86_400_000;
+  const slots = [];
+  for (const hour of [0, 1, 2]) {
+    const startsAt = new Date(firstHour + hour * 3_600_000).toISOString();
+    const result = await staging.request(schedule, { method: 'POST', headers: customer, body: { startsAt } });
+    assert.equal(result.status, 201);
+    slots.push(result.body.slot.id);
+  }
+  const [firstSlot, lateSlot, availableSlot] = slots;
+
+  const book = (slotId, key, headers) => staging.request(bookings, {
+    method: 'POST', headers: { ...headers, 'Idempotency-Key': key }, body: { slotId, name: credentials.name },
+  });
+  const firstKey = randomUUID();
+  const first = await book(firstSlot, firstKey, customer);
+  assert.equal(first.status, 201);
+  await db('backup', earlier);
+
+  const lateKey = randomUUID();
+  const late = await book(lateSlot, lateKey, customer);
+  assert.equal(late.status, 201);
+  assert.deepEqual(activeBookings(earlier, lateSlot), []);
+  const resetPath = '/api/account/password-reset';
+  assert.equal((await staging.request(resetPath, { method: 'POST', body: { email: credentials.email } })).status, 202);
+  const resetToken = await readToken(staging, credentials.email, '/reset', 'reset');
+
+  await staging.setMaintenance(true);
+  const blocked = await book(availableSlot, randomUUID(), customer);
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.body.error, 'maintenance');
+
+  await staging.stopBackends();
+  assert.equal((await staging.request('/readyz')).body.error, 'maintenance');
+  await db('backup', final);
+  assert.deepEqual(activeBookings(final, lateSlot), [late.body.id]);
+  await db('restore', final, recovered);
+  const verification = await db('verify', recovered);
+  assert.match(verification.stdout, /passed integrity and foreign key checks/);
+
+  await staging.startRecoveredBackends(recovered);
+  const workers = await staging.backendReadiness();
+  assert.deepEqual(workers.map(({ body }) => body), [{ status: 'ready' }, { status: 'ready' }]);
+  assert.equal((await staging.request('/readyz')).status, 503);
+  await staging.setMaintenance(false);
+  assert.equal((await staging.request('/readyz')).status, 200);
+
+  assert.equal((await staging.request(bookings, { headers: customer })).status, 401);
+  const staleReset = await staging.request(resetPath, {
+    method: 'PUT', body: { token: resetToken, password: 'a replacement staging password' },
+  });
+  assert.equal(staleReset.status, 400);
+  assert.equal(staleReset.body.error, 'invalid_reset_link');
+  const signedIn = await staging.request('/api/session', { method: 'POST', body: credentials });
+  assert.equal(signedIn.status, 200);
+  const session = { Cookie: signedIn.headers['set-cookie'][0].split(';', 1)[0] };
+  const history = await staging.request(bookings, { headers: session });
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.body.bookings.map(({ id }) => id).sort(), [first.body.id, late.body.id].sort());
+  assert.equal((await staging.request('/api/operator/rooms', { headers: session })).status, 200);
+
+  const replay = await book(lateSlot, lateKey, session);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers['idempotency-replayed'], 'true');
+  assert.deepEqual(replay.body, late.body);
+  assert.deepEqual(activeBookings(recovered, availableSlot), []);
+  t.diagnostic('The final backup captured the booking committed after the online snapshot.');
+});
+
+function activeBookings(path, slotId) {
+  const copy = new DatabaseSync(path, { readOnly: true });
+  try {
+    const query = 'SELECT id FROM bookings WHERE slot_id = ? AND cancelled_at IS NULL';
+    return copy.prepare(query).all(slotId).map(({ id }) => id);
+  } finally {
+    copy.close();
+  }
+}
