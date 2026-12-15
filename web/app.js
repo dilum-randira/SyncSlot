@@ -5,6 +5,7 @@ const scheduleStatus = document.querySelector('#schedule-status');
 const availabilityError = document.querySelector('#availability-error');
 const reloadButton = document.querySelector('#reload');
 const selection = document.querySelector('#selection');
+const changeTime = document.querySelector('#change-time');
 const bookingForm = document.querySelector('#booking-form');
 const submit = document.querySelector('#submit');
 const customerName = document.querySelector('#customer-name');
@@ -24,6 +25,7 @@ let calendar;
 roomFilter.addEventListener('change', renderSchedule);
 reloadButton.addEventListener('click', loadAvailability);
 bookingForm.addEventListener('submit', reserve);
+changeTime.addEventListener('click', () => focusSchedule(selectedSlot?.id));
 retryBooking.addEventListener('click', () => {
   if (unconfirmedAttempt) sendAttempt(unconfirmedAttempt);
 });
@@ -113,8 +115,10 @@ function renderSchedule() {
       button.type = 'button';
       button.dataset.id = slot.id;
       button.disabled = !slot.available;
-      button.title = slot.available ? 'Available' : 'Booked';
+      const end = calendar.time.format(new Date(slot.endsAt));
       const time = calendar.time.format(new Date(slot.startsAt));
+      const state = slot.available ? '' : ', booked';
+      button.setAttribute('aria-label', time + '–' + end + ', ' + room.name + state);
       button.append(element('span', '', time));
       if (!slot.available) button.append(element('small', '', 'Booked'));
       button.addEventListener('click', () => {
@@ -123,6 +127,7 @@ function renderSchedule() {
           receipt.hidden = true;
         }
         setSelection(slot);
+        customerName.focus();
       });
       group.append(button);
     }
@@ -139,6 +144,7 @@ function renderSchedule() {
 
 function setSelection(slot) {
   selectedSlot = slot;
+  changeTime.hidden = !slot;
   for (const button of slots.querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.id === slot?.id));
   }
@@ -150,6 +156,13 @@ function setSelection(slot) {
   }
 
   updateBookingControls();
+}
+
+function focusSchedule(slotId) {
+  const available = [...slots.querySelectorAll('button:not(:disabled)')];
+  const target = available.find((button) => button.dataset.id === slotId)
+    ?? available[0] ?? dates.querySelector('[aria-pressed="true"]') ?? roomFilter;
+  target.focus();
 }
 
 function reserve(event) {
