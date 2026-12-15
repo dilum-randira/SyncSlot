@@ -1,6 +1,7 @@
 const dates = document.querySelector('#dates');
 const slots = document.querySelector('#slots');
 const roomFilter = document.querySelector('#room-filter');
+const scheduleTitle = document.querySelector('#schedule-title');
 const scheduleStatus = document.querySelector('#schedule-status');
 const availabilityError = document.querySelector('#availability-error');
 const reloadButton = document.querySelector('#reload');
@@ -23,16 +24,20 @@ let unconfirmedAttempt;
 let calendar;
 
 roomFilter.addEventListener('change', renderSchedule);
-reloadButton.addEventListener('click', loadAvailability);
+reloadButton.addEventListener('click', () => {
+  if (reloadButton.getAttribute('aria-disabled') !== 'true') loadAvailability();
+});
 bookingForm.addEventListener('submit', reserve);
-changeTime.addEventListener('click', () => focusSchedule(selectedSlot?.id));
+changeTime.addEventListener('click', () => {
+  if (!bookingPending && !unconfirmedAttempt) focusSchedule(selectedSlot?.id);
+});
 retryBooking.addEventListener('click', () => {
   if (unconfirmedAttempt) sendAttempt(unconfirmedAttempt);
 });
 await loadAvailability();
 
 async function loadAvailability() {
-  reloadButton.disabled = true;
+  reloadButton.setAttribute('aria-disabled', 'true');
   try {
     const response = await fetch('/api/availability');
     if (!response.ok) throw new Error('Availability could not be loaded.');
@@ -59,6 +64,7 @@ async function loadAvailability() {
     renderDates();
     renderSchedule();
     availabilityError.hidden = true;
+    if (document.activeElement === reloadButton) focusSchedule();
     reloadButton.hidden = true;
   } catch {
     availabilityError.textContent = 'Availability could not be refreshed. Try loading it again.';
@@ -66,7 +72,7 @@ async function loadAvailability() {
     reloadButton.hidden = false;
     if (!calendar) scheduleStatus.hidden = true;
   } finally {
-    reloadButton.disabled = false;
+    reloadButton.setAttribute('aria-disabled', 'false');
   }
 }
 
@@ -77,6 +83,7 @@ function renderDates() {
   }
   if (!firstSlotByDay.has(selectedDate)) selectedDate = firstSlotByDay.keys().next().value;
 
+  const focusedDay = dates.contains(document.activeElement) ? document.activeElement.dataset.day : undefined;
   dates.replaceChildren();
   for (const [day, slot] of firstSlotByDay) {
     const date = new Date(slot.startsAt);
@@ -91,12 +98,17 @@ function renderDates() {
       renderSchedule();
     });
     dates.append(button);
+    if (focusedDay === day) button.focus();
+  }
+  if (focusedDay && document.activeElement === document.body) {
+    (dates.querySelector('[aria-pressed="true"]') ?? roomFilter).focus();
   }
 }
 
 function renderSchedule() {
   const filteredRooms = rooms.filter((room) => !roomFilter.value || room.id === roomFilter.value);
   const visibleSlots = inventory.filter((slot) => slot.localDay === selectedDate);
+  const focusedSlot = slots.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
   slots.replaceChildren();
 
   for (const room of filteredRooms) {
@@ -122,10 +134,9 @@ function renderSchedule() {
       button.append(element('span', '', time));
       if (!slot.available) button.append(element('small', '', 'Booked'));
       button.addEventListener('click', () => {
-        if (!unconfirmedAttempt && !bookingPending) {
-          showMessage('');
-          receipt.hidden = true;
-        }
+        if (bookingPending || unconfirmedAttempt) return;
+        showMessage('');
+        receipt.hidden = true;
         setSelection(slot);
         customerName.focus();
       });
@@ -140,6 +151,7 @@ function renderSchedule() {
   const current = visibleSlots.find((slot) => slot.id === selectedSlot?.id && slot.available
     && filteredRooms.some((room) => room.id === slot.roomId));
   setSelection(current);
+  if (focusedSlot) focusSchedule(focusedSlot);
 }
 
 function setSelection(slot) {
@@ -184,6 +196,9 @@ function reserve(event) {
 async function sendAttempt(attempt) {
   if (bookingPending) return;
   const { key, name, slot, roomName } = attempt;
+  const initiator = document.activeElement;
+  const stillFocused = () => initiator !== document.body && document.activeElement === initiator;
+  let returnToSchedule = false;
   bookingPending = true;
   updateBookingControls();
   showMessage('');
@@ -204,14 +219,18 @@ async function sendAttempt(attempt) {
     }
 
     unconfirmedAttempt = undefined;
-    retryBooking.hidden = true;
 
     if (!response.ok) {
       showMessage(data.message, true);
       if (response.status === 404 || response.status === 409) {
+        returnToSchedule = stillFocused();
+        if (returnToSchedule) scheduleTitle.focus();
         if (selectedSlot?.id === slot.id) setSelection(undefined);
         await loadAvailability();
+      } else if (stillFocused()) {
+        bookingMessage.focus();
       }
+      retryBooking.hidden = true;
       return;
     }
 
@@ -222,22 +241,32 @@ async function sendAttempt(attempt) {
     }
     bookingId.textContent = data.id;
     receipt.hidden = false;
+    if (stillFocused()) receipt.focus();
+    retryBooking.hidden = true;
     if (selectedSlot?.id === slot.id) setSelection(undefined);
     await loadAvailability();
   } catch {
     unconfirmedAttempt = attempt;
     retryBooking.hidden = false;
     showMessage(`We couldn't confirm your booking for ${roomName} on ${formatSlot(slot)}. Retry to get the result.`, true);
+    if (stillFocused()) retryBooking.focus();
   } finally {
     bookingPending = false;
     updateBookingControls();
+    if (returnToSchedule && document.activeElement === scheduleTitle) focusSchedule();
   }
 }
 
 function updateBookingControls() {
-  submit.disabled = !selectedSlot || bookingPending || Boolean(unconfirmedAttempt);
+  const locked = bookingPending || Boolean(unconfirmedAttempt);
+  submit.disabled = !selectedSlot;
+  submit.setAttribute('aria-disabled', String(locked));
+  changeTime.setAttribute('aria-disabled', String(locked));
+  for (const button of slots.querySelectorAll('button:not(:disabled)')) {
+    button.setAttribute('aria-disabled', String(locked));
+  }
   submit.textContent = bookingPending && !unconfirmedAttempt ? 'Confirming…' : 'Confirm booking';
-  retryBooking.disabled = bookingPending;
+  retryBooking.setAttribute('aria-disabled', String(bookingPending));
   retryBooking.textContent = bookingPending ? 'Retrying…' : 'Retry booking';
 }
 

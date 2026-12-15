@@ -26,7 +26,7 @@
       <section class="panel schedule" aria-labelledby="schedule-title">
         <div class="schedule-heading">
           <div>
-            <h2 id="schedule-title">Availability</h2>
+            <h2 id="schedule-title" tabindex="-1">Availability</h2>
             <p>All times are in Sri Lanka Standard Time.</p>
           </div>
           <div class="filter">
@@ -47,10 +47,10 @@
           <input id="customer-name" name="name" aria-describedby="selection" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
           <button id="submit" class="primary" type="submit" disabled>Confirm booking</button>
         </form>
-        <p id="booking-message" class="notice" role="status" hidden></p>
+        <p id="booking-message" class="notice" role="status" tabindex="-1" hidden></p>
         <button id="retry-booking" class="secondary" type="button" hidden>Retry booking</button>
-        <div id="receipt" class="receipt" hidden>
-          <strong>Confirmation reference</strong>
+        <div id="receipt" class="receipt" role="group" aria-labelledby="receipt-title" aria-describedby="booking-id" tabindex="-1" hidden>
+          <strong id="receipt-title">Confirmation reference</strong>
           <p id="booking-id"></p>
         </div>
       </section>
