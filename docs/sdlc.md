@@ -8,6 +8,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | --- | --- | --- |
 | Availability | A customer can choose a room and see future slots with clear time zone and availability labels. | Implemented for demo and operator inventory |
 | Booking | A valid request receives a confirmation that survives a server restart. | Implemented |
+| Keyboard booking | A keyboard user can choose a time, correct a name, reach their receipt, retry a lost response, and continue after a slot is taken. | Verified in Chromium at 320 px and 390 px. Screen-reader and account management checks pending |
 | Concurrency | Simultaneous requests for one slot produce exactly one booking and explicit conflict responses. Requests for different slots succeed independently. | Direct and HTTPS integration coverage |
 | Retries | Repeated delivery of one request returns the original confirmation without creating another booking. | API integration tests and browser recovery verified |
 | Upgrades | Startup preserves reservations written by the original schema while applying migrations. | Automated integration coverage |
@@ -45,6 +46,10 @@ SQLite supports the first single-host deployment. Evaluate PostgreSQL if indepen
 The account identity comes from a server-validated session, and the same booking insert saves the associated owner. Existing reservations have no account owner. Session cookies use HttpOnly and SameSite=Strict, with Secure enabled for HTTPS hosting. The database stores salted scrypt password hashes and a hash of each session token. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
 
 Cancellation updates an owned, upcoming booking in one database statement. The same write removes the booking from the active-slot index. The booking record and request key remain in history. Repeat cancellations return the first cancellation timestamp, and a replay after cancellation returns the cancelled receipt. Clients that send request keys must use a new key to rebook the slot.
+
+## Browser acceptance
+
+The booking page moves focus to the reservation form when a customer chooses a time. Persistent status regions announce availability changes and booking results. The Chromium suite checks keyboard focus through refresh, validation, conflict and retry against the application. It also checks that a retry sends the same request key and returns the confirmed reference. The next accessibility increment covers booking history and cancellation, followed by a manual screen-reader pass. [WCAG status messages guidance](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)
 
 ## Operator inventory
 
