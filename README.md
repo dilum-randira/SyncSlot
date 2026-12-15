@@ -46,6 +46,16 @@ Use `npm run db -- backup <new-file>` for an online snapshot and `npm run db -- 
 
 Run `npm run test:staging` on Linux with NGINX and OpenSSL installed. It runs the booking and account flows against two SyncSlot workers through the supplied reverse proxy. [HTTPS staging guide](docs/staging.md)
 
+## Check booking in Chromium
+
+Run the browser suite on Node.js 24 or later.
+
+    npm ci
+    npx playwright install --only-shell chromium
+    npm run test:browser
+
+On Linux, add `--with-deps` to the browser install command if system libraries are missing. The suite starts a temporary SyncSlot server and checks keyboard booking at narrow widths, validation, focus after a conflict, and retrying a lost response. [Playwright browser setup](https://playwright.dev/docs/browsers)
+
 ## Check the concurrency behavior
 
 ```sh

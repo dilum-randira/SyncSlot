@@ -11,6 +11,10 @@
     "test": "node --test",
     "test:staging": "node --test acceptance/https-staging.js acceptance/recovery.js",
     "operator": "node src/operator-cli.js",
-    "db": "node src/database-cli.js"
+    "db": "node src/database-cli.js",
+    "test:browser": "node --test acceptance/booking-browser.js"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
   }
 }

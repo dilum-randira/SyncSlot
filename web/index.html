@@ -8,24 +8,25 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#booking">Skip to booking</a>
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
       <nav aria-label="Main navigation"><a class="header-link" href="/account">My bookings</a></nav>
     </div>
   </header>
-  <main>
+  <main id="booking" tabindex="-1">
     <div class="intro">
       <h1>Book a room</h1>
       <p>Find a space and reserve one hour for your next meeting.</p>
     </div>
-    <p id="availability-error" class="notice error" role="status" hidden></p>
+    <p id="availability-error" class="notice error" hidden></p>
     <button id="reload" class="secondary" type="button" hidden>Reload availability</button>
     <div class="layout">
       <section class="panel schedule" aria-labelledby="schedule-title">
         <div class="schedule-heading">
           <div>
-            <h2 id="schedule-title">Availability</h2>
+            <h2 id="schedule-title" tabindex="-1">Availability</h2>
             <p>All times are in Sri Lanka Standard Time.</p>
           </div>
           <div class="filter">
@@ -34,21 +35,25 @@
           </div>
         </div>
         <div id="dates" class="dates" role="group" aria-label="Appointment date"></div>
-        <p id="schedule-status" class="schedule-status" role="status">Loading availability…</p>
+        <p id="schedule-status" class="schedule-status">Loading availability…</p>
+        <p id="availability-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
         <div id="slots" class="rooms"></div>
       </section>
       <section class="panel reservation" aria-labelledby="reservation-title">
         <h2 id="reservation-title">Your reservation</h2>
-        <div id="selection" class="selection" aria-live="polite">Select an available time to continue.</div>
+        <div id="selection" class="selection">Select an available time to continue.</div>
+        <button id="change-time" class="text-button" type="button" hidden>Change time</button>
         <form id="booking-form">
           <label for="customer-name">Full name</label>
-          <input id="customer-name" name="name" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
+          <input id="customer-name" name="name" aria-describedby="selection name-error" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
+          <p id="name-error" class="field-error" hidden></p>
           <button id="submit" class="primary" type="submit" disabled>Confirm booking</button>
         </form>
-        <p id="booking-message" class="notice" role="status" hidden></p>
+        <p id="booking-message" class="notice" tabindex="-1" hidden></p>
+        <p id="booking-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
         <button id="retry-booking" class="secondary" type="button" hidden>Retry booking</button>
-        <div id="receipt" class="receipt" hidden>
-          <strong>Confirmation reference</strong>
+        <div id="receipt" class="receipt" role="group" aria-labelledby="receipt-title" aria-describedby="booking-id" tabindex="-1" hidden>
+          <strong id="receipt-title">Confirmation reference</strong>
           <p id="booking-id"></p>
         </div>
       </section>
