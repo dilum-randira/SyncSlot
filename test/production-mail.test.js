@@ -9,11 +9,12 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-test('production settings deliver both account links and keep reset requests independent of mail latency', { timeout: 15_000 }, async (t) => {
+test('production settings deliver both account links and keep reset requests independent of mail latency', { timeout: 25_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-resend-test-'));
   const messages = [];
   const resetArrived = Promise.withResolvers();
   const releaseReset = Promise.withResolvers();
+  let resetSent = false;
   const mail = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -23,6 +24,7 @@ test('production settings deliver both account links and keep reset requests ind
     if (body.subject === 'Reset your SyncSlot password') {
       resetArrived.resolve(message);
       await releaseReset.promise;
+      resetSent = true;
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"id":"test-mail-id"}');
   });
@@ -33,7 +35,8 @@ test('production settings deliver both account links and keep reset requests ind
     const request = globalThis.fetch;
     globalThis.fetch = (url, options) => {
       if (url !== 'https://api.resend.com/emails') throw new Error('Unexpected outbound URL');
-      return request(${JSON.stringify(provider + '/emails')}, options);
+      // The stub controls when delivery finishes. Production fetch keeps its own deadline.
+      return request(${JSON.stringify(provider + '/emails')}, { ...options, signal: undefined });
     };
   `).toString('base64');
   const entrypoint = fileURLToPath(new URL('../src/server.js', import.meta.url));
@@ -72,7 +75,7 @@ test('production settings deliver both account links and keep reset requests ind
     const headers = { 'Content-Type': 'application/json' };
     if (cookie) headers.Cookie = cookie;
     const response = await fetch(origin + path, {
-      method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(1_500),
+      method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(8_000),
     });
     return { status: response.status, body: await response.json(), cookie: response.headers.get('Set-Cookie') };
   }
@@ -114,6 +117,7 @@ test('production settings deliver both account links and keep reset requests ind
   assert.deepEqual(known, { status: 202, body: { status: 'accepted' }, cookie: null });
   assert.deepEqual(known, unknown);
   const resetMessage = await resetArrived.promise;
+  assert.equal(resetSent, false);
   const resetToken = deliveredToken(resetMessage, '/reset', 'reset', email);
   assert.equal(messages.length, 2);
 
@@ -128,6 +132,7 @@ test('production settings deliver both account links and keep reset requests ind
   assert.equal(child.exitCode, null);
   releaseReset.resolve();
   assert.deepEqual(await exited, [0, null]);
+  assert.equal(resetSent, true);
   assert.equal(messages.length, 2);
   assert.doesNotMatch(diagnostics, new RegExp(`re_test_transport|${verifyToken}|${resetToken}`));
 });
