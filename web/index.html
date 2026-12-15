@@ -20,7 +20,7 @@
       <h1>Book a room</h1>
       <p>Find a space and reserve one hour for your next meeting.</p>
     </div>
-    <p id="availability-error" class="notice error" role="status" hidden></p>
+    <p id="availability-error" class="notice error" hidden></p>
     <button id="reload" class="secondary" type="button" hidden>Reload availability</button>
     <div class="layout">
       <section class="panel schedule" aria-labelledby="schedule-title">
@@ -35,7 +35,8 @@
           </div>
         </div>
         <div id="dates" class="dates" role="group" aria-label="Appointment date"></div>
-        <p id="schedule-status" class="schedule-status" role="status">Loading availability…</p>
+        <p id="schedule-status" class="schedule-status">Loading availability…</p>
+        <p id="availability-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
         <div id="slots" class="rooms"></div>
       </section>
       <section class="panel reservation" aria-labelledby="reservation-title">
@@ -44,10 +45,12 @@
         <button id="change-time" class="text-button" type="button" hidden>Change time</button>
         <form id="booking-form">
           <label for="customer-name">Full name</label>
-          <input id="customer-name" name="name" aria-describedby="selection" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
+          <input id="customer-name" name="name" aria-describedby="selection name-error" autocomplete="name" maxlength="100" placeholder="Enter your name" required>
+          <p id="name-error" class="field-error" hidden></p>
           <button id="submit" class="primary" type="submit" disabled>Confirm booking</button>
         </form>
-        <p id="booking-message" class="notice" role="status" tabindex="-1" hidden></p>
+        <p id="booking-message" class="notice" tabindex="-1" hidden></p>
+        <p id="booking-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
         <button id="retry-booking" class="secondary" type="button" hidden>Retry booking</button>
         <div id="receipt" class="receipt" role="group" aria-labelledby="receipt-title" aria-describedby="booking-id" tabindex="-1" hidden>
           <strong id="receipt-title">Confirmation reference</strong>
