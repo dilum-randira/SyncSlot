@@ -38,6 +38,7 @@ const bookingStatuses = {
 let registering = false;
 let recoveryAvailable = false;
 let selectedCancellation;
+let cancellationPending = false;
 let verificationToken = takeTokenFromLink();
 
 reload.addEventListener('click', loadAccount);
@@ -56,7 +57,9 @@ window.addEventListener('hashchange', () => {
 cancelDialog.addEventListener('close', () => {
   const selection = selectedCancellation;
   selectedCancellation = undefined;
-  if (cancelDialog.returnValue === 'confirm' && selection) cancelBooking(selection);
+  if (!selection) return;
+  if (document.activeElement === document.body) selection.action.focus();
+  if (cancelDialog.returnValue === 'confirm') cancelBooking(selection);
 });
 await loadAccount();
 
@@ -245,13 +248,19 @@ function showSignedOut() {
 
 function bookingRow(booking) {
   const row = document.createElement('li');
+  row.dataset.bookingId = booking.id;
   const heading = document.createElement('div');
   heading.className = 'booking-heading';
-  const title = document.createElement('strong');
+  const title = document.createElement('h3');
+  title.tabIndex = -1;
   const badge = document.createElement('span');
   badge.className = 'booking-status';
   const schedule = document.createElement('p');
   const reference = document.createElement('p');
+  badge.id = 'booking-status-' + booking.id;
+  schedule.id = 'booking-time-' + booking.id;
+  reference.id = 'booking-reference-' + booking.id;
+  title.setAttribute('aria-describedby', [badge.id, schedule.id, reference.id].join(' '));
   const start = new Date(booking.startsAt);
   const end = new Date(booking.endsAt);
   title.textContent = booking.room;
@@ -267,9 +276,12 @@ function bookingRow(booking) {
     action.textContent = 'Cancel booking';
     action.setAttribute('aria-label', `Cancel booking for ${booking.room}, ${schedule.textContent}`);
     action.addEventListener('click', () => {
-      selectedCancellation = { booking, action, badge };
-      cancelDescription.textContent = `${booking.room} · ${schedule.textContent}. Cancelling frees this time for someone else.`;
+      if (selectedCancellation || cancellationPending || signOut.getAttribute('aria-disabled') === 'true') return;
+      selectedCancellation = { booking, action, badge, title };
+      cancelDescription.textContent = booking.room + ' · ' + schedule.textContent + '. '
+        + reference.textContent + '. Cancelling frees this time for someone else.';
       cancelDialog.returnValue = '';
+      action.focus();
       cancelDialog.showModal();
     });
     row.append(action);
@@ -277,7 +289,7 @@ function bookingRow(booking) {
   return row;
 }
 
-async function cancelBooking({ booking, action, badge }) {
+async function cancelBooking({ booking, action, badge, title }) {
   setCancellationPending(true);
   showStatus('Cancelling booking…');
   try {
@@ -286,10 +298,10 @@ async function cancelBooking({ booking, action, badge }) {
       signal: AbortSignal.timeout(15_000),
     });
     if (response.status === 401) showSignedOut();
-    if (response.status === 409) markCancellationResult(action, badge, 'Started');
+    if (response.status === 409) markCancellationResult(action, badge, title, 'Started');
 
     await readResponse(response);
-    markCancellationResult(action, badge, 'Cancelled');
+    markCancellationResult(action, badge, title, 'Cancelled');
     showStatus('Booking cancelled.');
   } catch (error) {
     if (error.name === 'TimeoutError' || error instanceof TypeError) {
@@ -302,17 +314,19 @@ async function cancelBooking({ booking, action, badge }) {
   }
 }
 
-function markCancellationResult(action, badge, label) {
+function markCancellationResult(action, badge, title, label) {
   badge.textContent = label;
-  badge.tabIndex = -1;
-  badge.focus();
+  if (document.activeElement === action) title.focus();
   action.remove();
 }
 
 function setCancellationPending(pending) {
-  signOut.disabled = pending;
+  cancellationPending = pending;
+  signOut.setAttribute('aria-disabled', String(pending));
   history.setAttribute('aria-busy', String(pending));
-  for (const button of history.querySelectorAll('.cancel-booking')) button.disabled = pending;
+  for (const button of history.querySelectorAll('.cancel-booking')) {
+    button.setAttribute('aria-disabled', String(pending));
+  }
 }
 
 async function readResponse(response) {
