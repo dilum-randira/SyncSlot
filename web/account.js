@@ -54,12 +54,13 @@ window.addEventListener('hashchange', () => {
     loadAccount();
   }
 });
-cancelDialog.addEventListener('close', () => {
-  const selection = selectedCancellation;
-  selectedCancellation = undefined;
-  if (!selection) return;
-  if (document.activeElement === document.body) selection.action.focus();
-  if (cancelDialog.returnValue === 'confirm') cancelBooking(selection);
+cancelDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeCancellation(false);
+});
+cancelDialog.querySelector('form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  closeCancellation(event.submitter?.value === 'confirm');
 });
 await loadAccount();
 
@@ -280,13 +281,21 @@ function bookingRow(booking) {
       selectedCancellation = { booking, action, badge, title };
       cancelDescription.textContent = booking.room + ' · ' + schedule.textContent + '. '
         + reference.textContent + '. Cancelling frees this time for someone else.';
-      cancelDialog.returnValue = '';
       action.focus();
       cancelDialog.showModal();
     });
     row.append(action);
   }
   return row;
+}
+
+function closeCancellation(confirmed) {
+  const selection = selectedCancellation;
+  selectedCancellation = undefined;
+  cancelDialog.close();
+  if (!selection) return;
+  selection.action.focus();
+  if (confirmed) cancelBooking(selection);
 }
 
 async function cancelBooking({ booking, action, badge, title }) {

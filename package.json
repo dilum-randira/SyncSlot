@@ -12,7 +12,7 @@
     "test:staging": "node --test acceptance/https-staging.js acceptance/recovery.js",
     "operator": "node src/operator-cli.js",
     "db": "node src/database-cli.js",
-    "test:browser": "node --test acceptance/booking-browser.js"
+    "test:browser": "node --test --test-concurrency=1 acceptance/booking-browser.js acceptance/account-browser.js"
   },
   "devDependencies": {
     "playwright": "1.66.0"
