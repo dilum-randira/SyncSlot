@@ -13,6 +13,7 @@ const identity = document.querySelector('#account-identity');
 const history = document.querySelector('#booking-history');
 const emptyHistory = document.querySelector('#history-empty');
 const status = document.querySelector('#account-status');
+const announcement = document.querySelector('#account-announcement');
 const reload = document.querySelector('#reload-account');
 const signOut = document.querySelector('#sign-out');
 const operatorLink = document.querySelector('#operator-link');
@@ -60,7 +61,8 @@ cancelDialog.addEventListener('close', () => {
 await loadAccount();
 
 async function loadAccount() {
-  reload.hidden = true;
+  if (reload.getAttribute('aria-disabled') === 'true') return;
+  reload.setAttribute('aria-disabled', 'true');
   showStatus('Loading account…');
   try {
     const response = await fetch('/api/account');
@@ -71,10 +73,14 @@ async function loadAccount() {
     } else {
       showSignedOut();
     }
+    if (document.activeElement === reload) (customer ? historyTitle : emailField).focus();
+    reload.hidden = true;
     showStatus('');
   } catch (error) {
     showStatus(error.message, true);
     reload.hidden = false;
+  } finally {
+    reload.setAttribute('aria-disabled', 'false');
   }
 }
 
@@ -102,7 +108,8 @@ function setMode(createAccount) {
 
 async function submitCredentials(event) {
   event.preventDefault();
-  submit.disabled = true;
+  if (submit.getAttribute('aria-disabled') === 'true') return;
+  submit.setAttribute('aria-disabled', 'true');
   toggle.disabled = true;
   showStatus('Checking account…');
   try {
@@ -113,7 +120,6 @@ async function submitCredentials(event) {
     });
     const { customer } = await readResponse(response);
     form.reset();
-    authPanel.hidden = true;
     reload.hidden = false;
     await showAccount(customer);
     reload.hidden = true;
@@ -121,7 +127,7 @@ async function submitCredentials(event) {
   } catch (error) {
     showStatus(error.message, true);
   } finally {
-    submit.disabled = false;
+    submit.setAttribute('aria-disabled', 'false');
     toggle.disabled = false;
   }
 }
@@ -132,8 +138,9 @@ async function showAccount(customer) {
   historyTitle.textContent = blocked ? 'Your account' : 'Booking history';
   identity.textContent = customer.email;
   operatorLink.hidden = customer.role !== 'operator' || blocked;
-  authPanel.hidden = true;
   historyPanel.hidden = false;
+  if (authPanel.contains(document.activeElement)) historyTitle.focus();
+  authPanel.hidden = true;
   renderVerification(customer, verified, blocked);
 
   if (blocked) {
@@ -209,7 +216,8 @@ async function verifyAddress(method, body) {
 }
 
 async function endSession() {
-  signOut.disabled = true;
+  if (signOut.getAttribute('aria-disabled') === 'true') return;
+  signOut.setAttribute('aria-disabled', 'true');
   showStatus('Signing out…');
   try {
     const response = await fetch('/api/session', { method: 'DELETE' });
@@ -219,11 +227,12 @@ async function endSession() {
   } catch (error) {
     showStatus(error.message, true);
   } finally {
-    signOut.disabled = false;
+    signOut.setAttribute('aria-disabled', 'false');
   }
 }
 
 function showSignedOut() {
+  const focusWasInHistory = historyPanel.contains(document.activeElement);
   history.replaceChildren();
   identity.textContent = '';
   operatorLink.hidden = true;
@@ -231,6 +240,7 @@ function showSignedOut() {
   authPanel.hidden = false;
   verificationSignIn.hidden = !verificationToken;
   setMode(false);
+  if (focusWasInHistory) emailField.focus();
 }
 
 function bookingRow(booking) {
@@ -321,6 +331,7 @@ async function readResponse(response) {
 
 function showStatus(message, error = false) {
   status.textContent = message;
+  announcement.textContent = message;
   status.hidden = !message;
   status.classList.toggle('error', error);
 }

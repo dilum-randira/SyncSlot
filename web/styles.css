@@ -189,6 +189,7 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 
 .account-page { max-width: 820px; }
 .account-page > .notice { margin: 0 0 12px; }
+#account-identity { overflow-wrap: anywhere; }
 .auth-panel { max-width: 460px; }
 .auth-panel form { margin: 16px 0 10px; }
 .auth-panel input + label { margin-top: 4px; }
