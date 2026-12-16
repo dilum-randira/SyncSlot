@@ -116,4 +116,112 @@ test('keyboard users sign in, dismiss cancellation and confirm it with a stable 
   const availability = await (await page.request.get(origin + '/api/availability')).json();
   const { slotId } = bookings.find((booking) => booking.id === id);
   assert.equal(availability.slots.find((slot) => slot.id === slotId).available, true);
+
+  await page.getByRole('button', { name: 'Sign out' }).press('Enter');
+  await waitForFocus(page, '#account-email');
+  assert.equal(await page.locator('#account-announcement').textContent(), 'Signed out.');
+});
+
+async function confirmCancellation(page, id) {
+  await page.locator(bookingRow(id) + ' .cancel-booking').press('Enter');
+  await waitForFocus(page, keep);
+  await page.keyboard.press('Tab');
+  await waitForFocus(page, confirm);
+  await page.keyboard.press('Enter');
+}
+
+test('a lost cancellation response keeps the same action ready to retrieve the result', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking] } = await newHistory(t);
+  const row = bookingRow(booking.id);
+  const trigger = row + ' .cancel-booking';
+  const requests = [];
+  let original;
+  let replay;
+  await page.route(cancellationUrl, async (route) => {
+    requests.push({ method: route.request().method(), url: route.request().url() });
+    const response = await route.fetch();
+    if (requests.length === 1) {
+      original = await response.json();
+      await route.abort();
+      return;
+    }
+    replay = await response.json();
+    await route.fulfill({ response });
+  });
+
+  await confirmCancellation(page, booking.id);
+  await page.locator('#account-status').filter({ hasText: 'We couldn’t confirm your cancellation' }).waitFor();
+  await waitForFocus(page, trigger);
+  assert.equal(await page.locator(trigger).getAttribute('aria-disabled'), 'false');
+  assert.equal(original.id, booking.id);
+
+  await confirmCancellation(page, booking.id);
+  await waitForFocus(page, row + ' h3');
+  assert.deepEqual(requests, [
+    { method: 'PUT', url: new URL('/api/bookings/' + booking.id + '/cancellation', page.url()).href },
+    { method: 'PUT', url: new URL('/api/bookings/' + booking.id + '/cancellation', page.url()).href },
+  ]);
+  assert.equal(replay.cancelledAt, original.cancelledAt);
+  assert.equal(await page.locator(row + ' .booking-status').textContent(), 'Cancelled');
+});
+
+test('a pending cancellation guards other actions and respects the customer’s current focus', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking, another] } = await newHistory(t);
+  const row = bookingRow(booking.id);
+  const otherAction = bookingRow(another.id) + ' .cancel-booking';
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let requests = 0;
+  await page.route(cancellationUrl, async (route) => {
+    requests++;
+    arrived.resolve();
+    await release.promise;
+    await route.continue();
+  });
+
+  try {
+    await confirmCancellation(page, booking.id);
+    await arrived.promise;
+    await waitForFocus(page, row + ' .cancel-booking');
+    assert.equal(await page.locator('#booking-history').getAttribute('aria-busy'), 'true');
+    assert.equal(await page.locator(otherAction).getAttribute('aria-disabled'), 'true');
+    await page.locator(otherAction).press('Enter');
+    assert.equal(await page.locator('#cancel-dialog').isVisible(), false);
+    assert.equal(requests, 1);
+    release.resolve();
+    await page.locator(row + ' .booking-status').filter({ hasText: 'Cancelled' }).waitFor();
+    await waitForFocus(page, otherAction);
+    assert.equal(await page.locator(otherAction).getAttribute('aria-disabled'), 'false');
+    assert.equal(await page.locator('#booking-history').getAttribute('aria-busy'), 'false');
+  } finally {
+    release.resolve();
+  }
+});
+
+test('an expired session returns keyboard focus to sign-in and hides the booking history', { timeout: 25_000 }, async (t) => {
+  const { page, origin, bookings: [booking] } = await newHistory(t);
+  await page.locator(bookingRow(booking.id)).waitFor();
+  const signOut = await page.request.delete(origin + '/api/session');
+  assert.equal(signOut.status(), 204);
+
+  await confirmCancellation(page, booking.id);
+  await waitForFocus(page, '#account-email');
+  assert.equal(await page.locator('#history-panel').isVisible(), false);
+  assert.equal(await page.locator('#booking-history li').count(), 0);
+  assert.match(await page.locator('#account-announcement').textContent(), /Your session ended/);
+});
+
+test('a booking that started during review provides a focused history result', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking] } = await newHistory(t);
+  const row = bookingRow(booking.id);
+  await page.route(cancellationUrl, (route) => route.fulfill({
+    status: 409,
+    json: { error: 'booking_started', message: 'This booking has already started and cannot be cancelled.' },
+  }));
+
+  await confirmCancellation(page, booking.id);
+  await waitForFocus(page, row + ' h3');
+  assert.equal(await page.locator(row + ' .cancel-booking').count(), 0);
+  assert.equal(await page.locator(row + ' .booking-status').textContent(), 'Started');
+  assert.match(await page.locator('#account-announcement').textContent(), /already started/);
 });
