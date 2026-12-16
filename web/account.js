@@ -292,20 +292,29 @@ function bookingRow(booking) {
 async function cancelBooking({ booking, action, badge, title }) {
   setCancellationPending(true);
   showStatus('Cancelling booking…');
+  const retryMessage = 'We couldn’t confirm your cancellation. Choose Cancel booking again to check the result.';
   try {
     const response = await fetch(`/api/bookings/${encodeURIComponent(booking.id)}/cancellation`, {
       method: 'PUT',
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.status === 401) showSignedOut();
-    if (response.status === 409) markCancellationResult(action, badge, title, 'Started');
+    if (response.status === 401) {
+      showSignedOut();
+      showStatus('Your session ended. Sign in again to manage your bookings.', true);
+      return;
+    }
+    if (response.status === 429 || response.status >= 500) {
+      showStatus(retryMessage, true);
+      return;
+    }
 
     await readResponse(response);
     markCancellationResult(action, badge, title, 'Cancelled');
     showStatus('Booking cancelled.');
   } catch (error) {
-    if (error.name === 'TimeoutError' || error instanceof TypeError) {
-      showStatus('We couldn’t confirm your cancellation. You can safely try again.', true);
+    if (error.code === 'booking_started') markCancellationResult(action, badge, title, 'Started');
+    if (error.name === 'TimeoutError' || error instanceof TypeError || error instanceof SyntaxError) {
+      showStatus(retryMessage, true);
     } else {
       showStatus(error.message, true);
     }
@@ -339,7 +348,11 @@ async function readResponse(response) {
       throw new Error(`Too many sign-in attempts. Try again in about ${minutes} ${unit}.`);
     }
   }
-  if (!response.ok) throw new Error(data.message ?? 'The request failed. Try again.');
+  if (!response.ok) {
+    const error = new Error(data.message ?? 'The request failed. Try again.');
+    error.code = data.error;
+    throw error;
+  }
   return data;
 }
 
