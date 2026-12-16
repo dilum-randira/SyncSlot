@@ -8,7 +8,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | --- | --- | --- |
 | Availability | A customer can choose a room and see future slots with clear time zone and availability labels. | Implemented for demo and operator inventory |
 | Booking | A valid request receives a confirmation that survives a server restart. | Implemented |
-| Keyboard booking | A keyboard user can choose a time, correct a name, reach their receipt, retry a lost response, and continue after a slot is taken. | Verified in Chromium at 320 px and 390 px. Screen-reader and account management checks pending |
+| Keyboard booking | A keyboard user can choose a time, correct a name, reach their receipt, retry a lost response, and continue after a slot is taken. | Verified in Chromium at 320 px and 390 px. Manual screen-reader checks pending |
 | Concurrency | Simultaneous requests for one slot produce exactly one booking and explicit conflict responses. Requests for different slots succeed independently. | Direct and HTTPS integration coverage |
 | Retries | Repeated delivery of one request returns the original confirmation without creating another booking. | API integration tests and browser recovery verified |
 | Upgrades | Startup preserves reservations written by the original schema while applying migrations. | Automated integration coverage |
@@ -20,6 +20,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | HTTPS staging | The reverse proxy serves secure sessions, limits account writes per client and preserves booking concurrency across two workers. | Verified locally through NGINX. Release-host rehearsal pending |
 | Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
+| Keyboard booking management | Customers can sign in, reach history, dismiss or confirm cancellation, and continue after a retry or session expiry. Cancelled bookings keep their references. | Verified in Chromium at 320 px and 390 px, including cancellation results in the accessibility tree |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
 | Operator scheduling | Operators can publish, withdraw and reopen upcoming slots. Overlapping published slots and withdrawal of booked inventory are rejected. | API integration tests and browser flow verified |
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
@@ -49,7 +50,7 @@ Cancellation updates an owned, upcoming booking in one database statement. The s
 
 ## Browser acceptance
 
-The booking page moves focus to the reservation form when a customer chooses a time. Persistent status regions announce availability changes and booking results. The Chromium suite checks keyboard focus through refresh, validation, conflict and retry against the application. It also checks that a retry sends the same request key and returns the confirmed reference. The next accessibility increment covers booking history and cancellation, followed by a manual screen-reader pass. [WCAG status messages guidance](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)
+The booking page moves focus to the reservation form when a customer chooses a time. Persistent status regions announce availability changes and booking results. The Chromium suite checks keyboard focus through refresh, validation, conflict and retry against the application. It also checks that a retry sends the same request key and returns the confirmed reference. Booking management checks cover sign-in, dialog dismissal, confirmation, pending focus, session expiry and recovery of a lost cancellation response. Chromium’s accessibility tree includes the room, updated status, time and original reference at the focus target. The next accessibility increment is a manual screen-reader pass for both customer flows. [WCAG status messages guidance](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) · [WAI modal dialog guidance](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
 
 ## Operator inventory
 

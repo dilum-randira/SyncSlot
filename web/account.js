@@ -13,6 +13,7 @@ const identity = document.querySelector('#account-identity');
 const history = document.querySelector('#booking-history');
 const emptyHistory = document.querySelector('#history-empty');
 const status = document.querySelector('#account-status');
+const announcement = document.querySelector('#account-announcement');
 const reload = document.querySelector('#reload-account');
 const signOut = document.querySelector('#sign-out');
 const operatorLink = document.querySelector('#operator-link');
@@ -37,6 +38,7 @@ const bookingStatuses = {
 let registering = false;
 let recoveryAvailable = false;
 let selectedCancellation;
+let cancellationPending = false;
 let verificationToken = takeTokenFromLink();
 
 reload.addEventListener('click', loadAccount);
@@ -52,15 +54,19 @@ window.addEventListener('hashchange', () => {
     loadAccount();
   }
 });
-cancelDialog.addEventListener('close', () => {
-  const selection = selectedCancellation;
-  selectedCancellation = undefined;
-  if (cancelDialog.returnValue === 'confirm' && selection) cancelBooking(selection);
+cancelDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeCancellation(false);
+});
+cancelDialog.querySelector('form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  closeCancellation(event.submitter?.value === 'confirm');
 });
 await loadAccount();
 
 async function loadAccount() {
-  reload.hidden = true;
+  if (reload.getAttribute('aria-disabled') === 'true') return;
+  reload.setAttribute('aria-disabled', 'true');
   showStatus('Loading account…');
   try {
     const response = await fetch('/api/account');
@@ -71,10 +77,14 @@ async function loadAccount() {
     } else {
       showSignedOut();
     }
+    if (document.activeElement === reload) (customer ? historyTitle : emailField).focus();
+    reload.hidden = true;
     showStatus('');
   } catch (error) {
     showStatus(error.message, true);
     reload.hidden = false;
+  } finally {
+    reload.setAttribute('aria-disabled', 'false');
   }
 }
 
@@ -102,7 +112,8 @@ function setMode(createAccount) {
 
 async function submitCredentials(event) {
   event.preventDefault();
-  submit.disabled = true;
+  if (submit.getAttribute('aria-disabled') === 'true') return;
+  submit.setAttribute('aria-disabled', 'true');
   toggle.disabled = true;
   showStatus('Checking account…');
   try {
@@ -113,7 +124,6 @@ async function submitCredentials(event) {
     });
     const { customer } = await readResponse(response);
     form.reset();
-    authPanel.hidden = true;
     reload.hidden = false;
     await showAccount(customer);
     reload.hidden = true;
@@ -121,7 +131,7 @@ async function submitCredentials(event) {
   } catch (error) {
     showStatus(error.message, true);
   } finally {
-    submit.disabled = false;
+    submit.setAttribute('aria-disabled', 'false');
     toggle.disabled = false;
   }
 }
@@ -132,8 +142,9 @@ async function showAccount(customer) {
   historyTitle.textContent = blocked ? 'Your account' : 'Booking history';
   identity.textContent = customer.email;
   operatorLink.hidden = customer.role !== 'operator' || blocked;
-  authPanel.hidden = true;
   historyPanel.hidden = false;
+  if (authPanel.contains(document.activeElement)) historyTitle.focus();
+  authPanel.hidden = true;
   renderVerification(customer, verified, blocked);
 
   if (blocked) {
@@ -209,7 +220,8 @@ async function verifyAddress(method, body) {
 }
 
 async function endSession() {
-  signOut.disabled = true;
+  if (signOut.getAttribute('aria-disabled') === 'true') return;
+  signOut.setAttribute('aria-disabled', 'true');
   showStatus('Signing out…');
   try {
     const response = await fetch('/api/session', { method: 'DELETE' });
@@ -219,11 +231,12 @@ async function endSession() {
   } catch (error) {
     showStatus(error.message, true);
   } finally {
-    signOut.disabled = false;
+    signOut.setAttribute('aria-disabled', 'false');
   }
 }
 
 function showSignedOut() {
+  const focusWasInHistory = historyPanel.contains(document.activeElement);
   history.replaceChildren();
   identity.textContent = '';
   operatorLink.hidden = true;
@@ -231,17 +244,24 @@ function showSignedOut() {
   authPanel.hidden = false;
   verificationSignIn.hidden = !verificationToken;
   setMode(false);
+  if (focusWasInHistory) emailField.focus();
 }
 
 function bookingRow(booking) {
   const row = document.createElement('li');
+  row.dataset.bookingId = booking.id;
   const heading = document.createElement('div');
   heading.className = 'booking-heading';
-  const title = document.createElement('strong');
+  const title = document.createElement('h3');
+  title.tabIndex = -1;
   const badge = document.createElement('span');
   badge.className = 'booking-status';
   const schedule = document.createElement('p');
   const reference = document.createElement('p');
+  badge.id = 'booking-status-' + booking.id;
+  schedule.id = 'booking-time-' + booking.id;
+  reference.id = 'booking-reference-' + booking.id;
+  title.setAttribute('aria-describedby', [badge.id, schedule.id, reference.id].join(' '));
   const start = new Date(booking.startsAt);
   const end = new Date(booking.endsAt);
   title.textContent = booking.room;
@@ -257,9 +277,11 @@ function bookingRow(booking) {
     action.textContent = 'Cancel booking';
     action.setAttribute('aria-label', `Cancel booking for ${booking.room}, ${schedule.textContent}`);
     action.addEventListener('click', () => {
-      selectedCancellation = { booking, action, badge };
-      cancelDescription.textContent = `${booking.room} · ${schedule.textContent}. Cancelling frees this time for someone else.`;
-      cancelDialog.returnValue = '';
+      if (selectedCancellation || cancellationPending || signOut.getAttribute('aria-disabled') === 'true') return;
+      selectedCancellation = { booking, action, badge, title };
+      cancelDescription.textContent = booking.room + ' · ' + schedule.textContent + '. '
+        + reference.textContent + '. Cancelling frees this time for someone else.';
+      action.focus();
       cancelDialog.showModal();
     });
     row.append(action);
@@ -267,23 +289,41 @@ function bookingRow(booking) {
   return row;
 }
 
-async function cancelBooking({ booking, action, badge }) {
+function closeCancellation(confirmed) {
+  const selection = selectedCancellation;
+  selectedCancellation = undefined;
+  cancelDialog.close();
+  if (!selection) return;
+  selection.action.focus();
+  if (confirmed) cancelBooking(selection);
+}
+
+async function cancelBooking({ booking, action, badge, title }) {
   setCancellationPending(true);
   showStatus('Cancelling booking…');
+  const retryMessage = 'We couldn’t confirm your cancellation. Choose Cancel booking again to check the result.';
   try {
     const response = await fetch(`/api/bookings/${encodeURIComponent(booking.id)}/cancellation`, {
       method: 'PUT',
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.status === 401) showSignedOut();
-    if (response.status === 409) markCancellationResult(action, badge, 'Started');
+    if (response.status === 401) {
+      showSignedOut();
+      showStatus('Your session ended. Sign in again to manage your bookings.', true);
+      return;
+    }
+    if (response.status === 429 || response.status >= 500) {
+      showStatus(retryMessage, true);
+      return;
+    }
 
     await readResponse(response);
-    markCancellationResult(action, badge, 'Cancelled');
+    markCancellationResult(action, badge, title, 'Cancelled');
     showStatus('Booking cancelled.');
   } catch (error) {
-    if (error.name === 'TimeoutError' || error instanceof TypeError) {
-      showStatus('We couldn’t confirm your cancellation. You can safely try again.', true);
+    if (error.code === 'booking_started') markCancellationResult(action, badge, title, 'Started');
+    if (error.name === 'TimeoutError' || error instanceof TypeError || error instanceof SyntaxError) {
+      showStatus(retryMessage, true);
     } else {
       showStatus(error.message, true);
     }
@@ -292,17 +332,19 @@ async function cancelBooking({ booking, action, badge }) {
   }
 }
 
-function markCancellationResult(action, badge, label) {
+function markCancellationResult(action, badge, title, label) {
   badge.textContent = label;
-  badge.tabIndex = -1;
-  badge.focus();
+  if (document.activeElement === action) title.focus();
   action.remove();
 }
 
 function setCancellationPending(pending) {
-  signOut.disabled = pending;
+  cancellationPending = pending;
+  signOut.setAttribute('aria-disabled', String(pending));
   history.setAttribute('aria-busy', String(pending));
-  for (const button of history.querySelectorAll('.cancel-booking')) button.disabled = pending;
+  for (const button of history.querySelectorAll('.cancel-booking')) {
+    button.setAttribute('aria-disabled', String(pending));
+  }
 }
 
 async function readResponse(response) {
@@ -315,12 +357,17 @@ async function readResponse(response) {
       throw new Error(`Too many sign-in attempts. Try again in about ${minutes} ${unit}.`);
     }
   }
-  if (!response.ok) throw new Error(data.message ?? 'The request failed. Try again.');
+  if (!response.ok) {
+    const error = new Error(data.message ?? 'The request failed. Try again.');
+    error.code = data.error;
+    throw error;
+  }
   return data;
 }
 
 function showStatus(message, error = false) {
   status.textContent = message;
+  announcement.textContent = message;
   status.hidden = !message;
   status.classList.toggle('error', error);
 }

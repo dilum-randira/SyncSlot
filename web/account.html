@@ -8,18 +8,20 @@
   <script type="module" src="/account.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#account-main">Skip to my bookings</a>
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="/" aria-label="SyncSlot home"><span class="brand-mark" aria-hidden="true"></span>SyncSlot</a>
       <nav aria-label="Main navigation"><a class="header-link" href="/">Book a room</a></nav>
     </div>
   </header>
-  <main class="account-page">
+  <main id="account-main" class="account-page" tabindex="-1">
     <div class="intro">
       <h1>My bookings</h1>
       <p>Find reservations made while signed into your account.</p>
     </div>
-    <p id="account-status" role="status" class="notice" hidden></p>
+    <p id="account-status" class="notice" hidden></p>
+    <p id="account-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
     <button id="reload-account" class="secondary" type="button" hidden>Reload account</button>
 
     <section class="panel auth-panel" aria-labelledby="auth-title" id="auth-panel" hidden>
@@ -46,7 +48,7 @@
     <section class="panel" aria-labelledby="history-title" id="history-panel" hidden>
       <div class="schedule-heading">
         <div>
-          <h2 id="history-title">Booking history</h2>
+          <h2 id="history-title" tabindex="-1">Booking history</h2>
           <p id="account-identity"></p>
         </div>
         <div class="account-actions">
@@ -69,8 +71,8 @@
       <h2 id="cancel-title">Cancel this booking?</h2>
       <p id="cancel-description"></p>
       <form method="dialog" class="dialog-actions">
-        <button class="secondary" value="keep" autofocus>Keep booking</button>
-        <button class="danger-button" value="confirm">Confirm cancellation</button>
+        <button class="secondary" type="submit" value="keep" autofocus>Keep booking</button>
+        <button class="danger-button" type="submit" value="confirm">Confirm cancellation</button>
       </form>
     </dialog>
   </main>

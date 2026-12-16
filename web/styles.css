@@ -189,6 +189,7 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 
 .account-page { max-width: 820px; }
 .account-page > .notice { margin: 0 0 12px; }
+#account-identity { overflow-wrap: anywhere; }
 .auth-panel { max-width: 460px; }
 .auth-panel form { margin: 16px 0 10px; }
 .auth-panel input + label { margin-top: 4px; }
@@ -228,7 +229,7 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 }
 
 #cancel-dialog::backdrop { background: #10253580; }
-#cancel-dialog p { margin-top: 12px; color: var(--muted); line-height: 1.5; }
+#cancel-dialog p { margin-top: 12px; overflow-wrap: anywhere; color: var(--muted); line-height: 1.5; }
 .dialog-actions { display: flex; justify-content: end; flex-wrap: wrap; margin-top: 18px; }
 .dialog-actions .secondary { margin: 0; }
 .danger-button { background: #8d2e2c; color: white; border: 1px solid #8d2e2c; border-radius: 8px; min-height: 44px; padding: 9px 14px; font-weight: 700; }
