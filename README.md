@@ -54,7 +54,7 @@ Run the browser suite on Node.js 24 or later.
     npx playwright install --only-shell chromium
     npm run test:browser
 
-On Linux, add `--with-deps` to the browser install command if system libraries are missing. The suite starts a temporary SyncSlot server and checks keyboard booking and cancellation at narrow widths. It covers focus after conflicts and session expiry, retrying lost responses, and reading the cancelled reservation’s original reference. [Playwright browser setup](https://playwright.dev/docs/browsers)
+On Linux, add `--with-deps` to the browser install command if system libraries are missing. The suite starts a temporary SyncSlot server and checks keyboard booking and cancellation at narrow widths. It covers focus after conflicts and session expiry, retrying lost responses, and reading the cancelled reservation’s original reference. It also checks keyboard password recovery and selected accessibility rules. [Accessibility acceptance](docs/accessibility.md) · [Playwright browser setup](https://playwright.dev/docs/browsers)
 
 ## Check the concurrency behavior
 
