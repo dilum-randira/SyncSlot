@@ -29,10 +29,12 @@
       </form>
       <form id="change-password" method="post" hidden>
         <label for="new-password">New password</label>
-        <input id="new-password" type="password" autocomplete="new-password" aria-describedby="recovery-hint" required>
+        <input id="new-password" type="password" autocomplete="new-password" aria-describedby="recovery-hint new-password-error" required>
         <p id="recovery-hint" class="account-note">Use at least 15 characters.</p>
+        <p id="new-password-error" class="field-error" hidden></p>
         <label for="confirm-password">Confirm password</label>
-        <input id="confirm-password" type="password" autocomplete="new-password" required>
+        <input id="confirm-password" type="password" autocomplete="new-password" aria-describedby="confirm-password-error" required>
+        <p id="confirm-password-error" class="field-error" hidden></p>
         <button class="primary" type="submit">Change password</button>
       </form>
       <div class="account-actions">

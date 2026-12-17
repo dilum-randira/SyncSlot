@@ -13,6 +13,11 @@ let resetToken;
 let pending = false;
 readLink();
 window.addEventListener('hashchange', readLink);
+password.addEventListener('input', () => {
+  setFieldError(password, '');
+  setFieldError(confirmation, '');
+});
+confirmation.addEventListener('input', () => setFieldError(confirmation, ''));
 restart.addEventListener('click', () => {
   if (pending) return;
   showForm(null);
@@ -30,12 +35,14 @@ passwordForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (pending) return;
   if ([...password.value].length < 15 || new TextEncoder().encode(password.value).length > 256) {
-    showStatus('Use at least 15 characters and up to 256 UTF-8 bytes.', true);
+    showStatus('');
+    setFieldError(password, 'Use at least 15 characters and up to 256 UTF-8 bytes.');
     password.focus();
     return;
   }
   if (confirmation.value !== password.value) {
-    showStatus('The passwords do not match.', true);
+    showStatus('');
+    setFieldError(confirmation, 'The passwords do not match.');
     confirmation.focus();
     return;
   }
@@ -70,6 +77,8 @@ function showForm(token) {
   const focused = previousForm.contains(document.activeElement);
   resetToken = token;
   passwordForm.reset();
+  setFieldError(password, '');
+  setFieldError(confirmation, '');
   requestForm.hidden = Boolean(token);
   passwordForm.hidden = !token;
   restart.hidden = !token;
@@ -92,17 +101,33 @@ async function submit(form, method, body, onSuccess) {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.message ?? 'The request failed. Try again.');
     if (resetToken === tokenAtSubmit) onSuccess();
   } catch (error) {
-    if (resetToken === tokenAtSubmit) showStatus(error.message, true);
+    if (resetToken === tokenAtSubmit) {
+      const recoverable = error.name === 'TimeoutError' || error instanceof TypeError || error instanceof SyntaxError;
+      showStatus(recoverable ? 'The request could not be confirmed. Try again.' : error.message, true);
+    }
   } finally {
     pending = false;
     button.setAttribute('aria-disabled', 'false');
     restart.setAttribute('aria-disabled', 'false');
     form.setAttribute('aria-busy', 'false');
+  }
+}
+
+function setFieldError(field, message) {
+  const feedback = document.getElementById(field.id + '-error');
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  if (message) {
+    field.setAttribute('aria-invalid', 'true');
+    announcement.textContent = message;
+  } else {
+    field.removeAttribute('aria-invalid');
   }
 }
 
