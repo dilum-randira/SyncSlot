@@ -18,10 +18,15 @@ after(async () => {
   await browser?.close();
 });
 
-export async function newBookingPage(t, width = 390) {
+export async function newBookingPage(t, width = 390, { mail = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-booking-browser-'));
   const path = join(directory, 'browser.sqlite');
-  const server = await createApp(path, { demoData: false, secureCookies: false });
+  const messages = [];
+  const server = await createApp(path, {
+    demoData: false,
+    secureCookies: false,
+    deliverAccountMessage: mail ? (message) => messages.push(message) : undefined,
+  });
   let context;
   t.after(async () => {
     await context?.close();
@@ -51,7 +56,7 @@ export async function newBookingPage(t, width = 390) {
   context = await browser.newContext({ viewport: { width, height: 844 } });
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
-  return { page, origin };
+  return { page, origin, messages };
 }
 
 export async function waitForFocus(page, selector) {
