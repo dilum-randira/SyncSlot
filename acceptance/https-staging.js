@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { enroll, readToken } from './account-fixture.js';
-import { startStaging } from './staging-fixture.js';
+import { stagingRoot, startStaging } from './staging-fixture.js';
 
 test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
   const staging = await startStaging(t);
@@ -111,8 +111,9 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
 
     const operator = await enroll(staging, request, { email: operatorEmail, name: 'Staging operator', password });
     const customer = await enroll(staging, request, { email: customerEmail, name: 'Staging customer', password });
-    const operatorCli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
+    const operatorCli = join(stagingRoot, 'src/operator-cli.js');
     await promisify(execFile)(process.execPath, [operatorCli, 'grant', operatorEmail], {
+      cwd: stagingRoot,
       env: { ...process.env, SYNCSLOT_DB: staging.databasePath },
     });
     const room = await request('/api/operator/rooms', {
