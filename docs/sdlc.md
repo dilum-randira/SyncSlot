@@ -27,7 +27,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
 | Database recovery | A verified final backup preserves booking history and the one-active-booking rule after both workers restart on a recovered database. Public writes pause during cutover. | Verified with the recovery CLI and local HTTPS cutover. Release-host rehearsal pending |
 | Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
-| Delivery | A fresh checkout runs using documented commands. Release checks cover the customer flow, database integrity, recovery and operational setup. | Planned |
+| Delivery | A fresh checkout builds a checksum-verified archive tied to a Git revision. The unpacked application passes the HTTPS booking race and database cutover. | Verified locally. CI publishes candidates from main after acceptance |
 
 ## Milestones
 
@@ -76,6 +76,10 @@ A single SQLite transaction consumes the link, updates the password and revokes 
 ## Account mail delivery
 
 Local testing uses the file outbox. Production delivery uses Resend and requires a verified sender, an explicit HTTPS origin and secure cookies. Provider retries reuse the same key, and the public reset response does not wait for the provider. The CLI drains pending deliveries during a graceful stop. The acceptance test starts the CLI with production configuration and verifies both account emails against a local HTTP stub. [Deployment and staging checks](deployment.md#configure-account-email)
+
+## Release packaging
+
+The runtime archive includes the app, proxy configuration and runbooks. The release suite tests the unpacked files and records the exact commit and SHA-256 digest. CI publishes candidates when the application, browser and archive checks pass. Release-host rehearsal, live mail and manual screen-reader checks remain open. [Release build and acceptance](release.md)
 
 ## Increment workflow
 

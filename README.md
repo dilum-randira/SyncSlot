@@ -42,6 +42,10 @@ Use `npm run operator -- revoke operator@example.com` to remove access. The serv
 
 Use `npm run db -- backup <new-file>` for an online snapshot and `npm run db -- restore <backup> <new-database>` to recover to a separate path. The [database recovery guide](docs/database-recovery.md) covers verification and switching a deployment to a recovered copy.
 
+## Build a release archive
+
+Run the archive build and verify its application and database behavior before deploying. [Release build and acceptance](docs/release.md)
+
 ## Rehearse the HTTPS deployment
 
 Run `npm run test:staging` on Linux with NGINX and OpenSSL installed. It runs the booking and account flows against two SyncSlot workers through the supplied reverse proxy. [HTTPS staging guide](docs/staging.md)
