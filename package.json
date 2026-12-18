@@ -13,6 +13,7 @@
     "operator": "node src/operator-cli.js",
     "db": "node src/database-cli.js",
     "release:package": "node scripts/package-release.js",
+    "test:release": "node --test acceptance/release-package.js",
     "test:browser": "node --test --test-concurrency=1 acceptance/booking-browser.js acceptance/account-browser.js acceptance/recovery-browser.js acceptance/accessibility-browser.js"
   },
   "devDependencies": {
