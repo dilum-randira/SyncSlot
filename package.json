@@ -12,6 +12,7 @@
     "test:staging": "node --test acceptance/https-staging.js acceptance/recovery.js",
     "operator": "node src/operator-cli.js",
     "db": "node src/database-cli.js",
+    "release:package": "node scripts/package-release.js",
     "test:browser": "node --test --test-concurrency=1 acceptance/booking-browser.js acceptance/account-browser.js acceptance/recovery-browser.js acceptance/accessibility-browser.js"
   },
   "devDependencies": {
