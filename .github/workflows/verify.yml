@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y nginx openssl
-      - run: npm run test:staging
+      - run: npm run test:release
         env:
           NGINX_BIN: /usr/sbin/nginx
 
@@ -45,3 +45,20 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:browser
+
+  release:
+    if: github.event_name == 'push'
+    needs: [test, staging, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm run release:package -- "$RUNNER_TEMP/syncslot-artifacts" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syncslot-${{ github.sha }}
+          path: ${{ runner.temp }}/syncslot-artifacts/
+          if-no-files-found: error
+          retention-days: 7

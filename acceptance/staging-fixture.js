@@ -5,7 +5,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const loopback = '127.0.0.1';
-const root = fileURLToPath(new URL('../', import.meta.url));
+export const stagingRoot = resolve(process.env.SYNCSLOT_ACCEPTANCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url)));
 
 export async function startStaging(t) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-staging-'));
@@ -51,7 +51,8 @@ export async function startStaging(t) {
   }
 
   async function startBackend(path, port = 0) {
-    const app = start(process.execPath, [join(root, 'src/server.js')], {
+    const app = start(process.execPath, [join(stagingRoot, 'src/server.js')], {
+      cwd: stagingRoot,
       env: {
         ...process.env, HOST: loopback, PORT: String(port), SYNCSLOT_DB: path, SYNCSLOT_DEMO_DATA: '0',
         SYNCSLOT_SECURE_COOKIES: '1', SYNCSLOT_PUBLIC_URL: publicUrl, SYNCSLOT_MAIL_OUTBOX: outbox,
@@ -139,7 +140,7 @@ async function twoAvailablePorts() {
 }
 
 async function writeProxyConfig(directory, httpPort, httpsPort, addresses, accessLog) {
-  const example = join(root, 'deploy/nginx');
+  const example = join(stagingRoot, 'deploy/nginx');
   await Promise.all(['account-limits.conf', 'site-routes.conf'].map((name) =>
     copyFile(join(example, name), join(directory, name))));
   const site = (await readFile(join(example, 'syncslot.conf.example'), 'utf8'))

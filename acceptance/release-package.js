@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+async function temporaryDirectory(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'syncslot-release-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+async function packageRevision(output, ref = 'HEAD') {
+  const { stdout } = await run(process.execPath, ['scripts/package-release.js', output, ref], { cwd: root });
+  return JSON.parse(stdout);
+}
+
+function sha256(content) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+test('the release archive is reproducible and retains the exact Git revision', { timeout: 15_000 }, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const firstOutput = join(directory, 'first');
+  const [first, second] = await Promise.all([
+    packageRevision(firstOutput),
+    packageRevision(join(directory, 'second'), head.trim()),
+  ]);
+
+  const firstPath = join(first.directory, first.archive);
+  const firstBytes = await readFile(firstPath);
+  const secondBytes = await readFile(join(second.directory, second.archive));
+  assert.ok(firstBytes.equals(secondBytes), 'The same commit should produce the same compressed bytes');
+  assert.equal(first.revision, head.trim());
+  assert.equal(first.sha256, sha256(firstBytes));
+  assert.deepEqual(JSON.parse(await readFile(join(first.directory, 'release.json'), 'utf8')), {
+    version: first.version, revision: first.revision, archive: first.archive, sha256: first.sha256,
+  });
+  assert.equal(await readFile(firstPath + '.sha256', 'utf8'), first.sha256 + '  ' + first.archive + '\n');
+
+  const { stdout } = await run('tar', ['-tzf', firstPath]);
+  const paths = stdout.trim().split('\n');
+  for (const required of ['src/server.js', 'web/index.html', 'deploy/nginx/syncslot.conf.example', 'docs/deployment.md']) {
+    assert.ok(paths.includes('syncslot/' + required), required);
+  }
+  assert.ok(paths.every((path) => path.startsWith('syncslot/') && !path.split('/').includes('..')));
+  assert.ok(!paths.some((path) => /^syncslot\/(?:node_modules|data|mail-outbox|\.git)(?:\/|$)/.test(path)));
+
+  await assert.rejects(packageRevision(firstOutput), /EEXIST/);
+  assert.equal(sha256(await readFile(firstPath)), first.sha256);
+  const invalidOutput = join(directory, 'invalid');
+  await mkdir(invalidOutput);
+  await assert.rejects(packageRevision(invalidOutput, '--all'));
+  assert.deepEqual(await readdir(invalidOutput), []);
+});
+
+test('the unpacked release passes the HTTPS staging and database cutover checks', { timeout: 55_000 }, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const bundle = await packageRevision(join(directory, 'bundle'));
+  const unpacked = join(directory, 'unpacked');
+  await mkdir(unpacked);
+  const archive = join(bundle.directory, bundle.archive);
+  assert.equal(sha256(await readFile(archive)), bundle.sha256);
+  await run('tar', ['-xzf', archive, '-C', unpacked]);
+
+  const appRoot = join(unpacked, 'syncslot');
+  const args = ['--test', 'acceptance/https-staging.js', 'acceptance/recovery.js'];
+  try {
+    const { stdout } = await run(process.execPath, args, {
+      cwd: root,
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot },
+      timeout: 45_000,
+    });
+    t.diagnostic(stdout.trim());
+    assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
+    assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
+  } catch (error) {
+    if (error.stdout) t.diagnostic(error.stdout.trim());
+    throw error;
+  }
+
+  const installed = await readdir(appRoot);
+  assert.ok(!installed.includes('node_modules'));
+});

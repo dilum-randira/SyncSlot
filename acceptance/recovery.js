@@ -5,14 +5,13 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { enroll, readToken } from './account-fixture.js';
-import { startStaging } from './staging-fixture.js';
+import { stagingRoot, startStaging } from './staging-fixture.js';
 
 const run = promisify(execFile);
-const operatorCli = fileURLToPath(new URL('../src/operator-cli.js', import.meta.url));
-const databaseCli = fileURLToPath(new URL('../src/database-cli.js', import.meta.url));
+const operatorCli = join(stagingRoot, 'src/operator-cli.js');
+const databaseCli = join(stagingRoot, 'src/database-cli.js');
 const bookings = '/api/bookings';
 
 test('a database cutover behind HTTPS retains the final receipts and invalidates old account links', { timeout: 25_000 }, async (t) => {
@@ -20,8 +19,8 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const credentials = { email: 'cutover@example.test', name: 'Cutover rehearsal', password: 'the original staging password' };
   const customer = await enroll(staging, staging.request, credentials);
   const env = { ...process.env, SYNCSLOT_DB: staging.databasePath };
-  await run(process.execPath, [operatorCli, 'grant', credentials.email], { env });
-  const db = (...args) => run(process.execPath, [databaseCli, ...args], { env });
+  await run(process.execPath, [operatorCli, 'grant', credentials.email], { cwd: stagingRoot, env });
+  const db = (...args) => run(process.execPath, [databaseCli, ...args], { cwd: stagingRoot, env });
   const directory = dirname(staging.databasePath);
   const earlier = join(directory, 'online.sqlite');
   const final = join(directory, 'final.sqlite');
