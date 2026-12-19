@@ -64,6 +64,12 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
 
   await staging.stopBackends();
   assert.equal((await staging.request('/readyz')).body.error, 'maintenance');
+  await assert.rejects(staging.deploymentCheck({ maintenance: true }), (error) => {
+    assert.equal(error.code, 1);
+    const { checks } = JSON.parse(error.stdout);
+    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, false, false]);
+    return true;
+  });
   await db('backup', final);
   assert.deepEqual(activeBookings(final, lateSlot), [late.body.id]);
   await db('restore', final, recovered);
@@ -74,8 +80,14 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const workers = await staging.backendReadiness();
   assert.deepEqual(workers.map(({ body }) => body), [{ status: 'ready' }, { status: 'ready' }]);
   assert.equal((await staging.request('/readyz')).status, 503);
+  const gated = await staging.deploymentCheck({ maintenance: true });
+  assert.deepEqual(gated.checks.map(({ status, passed }) => [status, passed]),
+    [[308, true], [503, true], [503, true], [200, true], [200, true]]);
   await staging.setMaintenance(false);
   assert.equal((await staging.request('/readyz')).status, 200);
+  const reopened = await staging.deploymentCheck();
+  assert.deepEqual(reopened.checks.map(({ status, passed }) => [status, passed]),
+    [[308, true], [200, true], [200, true], [200, true], [200, true]]);
 
   assert.equal((await staging.request(bookings, { headers: customer })).status, 401);
   const staleReset = await staging.request(resetPath, {

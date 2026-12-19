@@ -96,6 +96,21 @@ export async function startStaging(t) {
   function backendReadiness() {
     return Promise.all(ports.map((port) => send(httpRequest, port, '/readyz')));
   }
+
+  async function deploymentCheck({ maintenance = false, trustCertificate = true } = {}) {
+    const args = [
+      join(stagingRoot, 'src/deployment-check-cli.js'), publicUrl, '--http-port', String(httpPort),
+      ...ports.flatMap((port) => ['--worker-port', String(port)]),
+    ];
+    if (maintenance) args.push('--maintenance');
+    const env = {
+      ...process.env,
+      NODE_EXTRA_CA_CERTS: trustCertificate ? certificate : undefined,
+      NODE_TLS_REJECT_UNAUTHORIZED: undefined,
+    };
+    const { stdout } = await run(process.execPath, args, { cwd: stagingRoot, env });
+    return JSON.parse(stdout);
+  }
   const accessLog = join(directory, 'access.log');
   const config = await writeProxyConfig(directory, httpPort, httpsPort, addresses, accessLog);
   const args = ['-p', directory + '/', '-c', config];
@@ -115,11 +130,11 @@ export async function startStaging(t) {
       if ((await request('/readyz')).status === 200) {
         return {
           publicUrl, request, redirect, databasePath, outbox, addresses, accessLog,
-          setMaintenance, stopBackends, startRecoveredBackends, backendReadiness,
+          setMaintenance, stopBackends, startRecoveredBackends, backendReadiness, deploymentCheck,
         };
       }
     } catch (error) {
-      if (error.code !== 'ECONNREFUSED') throw error;
+      if (error.cause?.code !== 'ECONNREFUSED') throw error;
     }
     await delay(50);
   }
@@ -179,6 +194,9 @@ function send(transport, port, path, { method = 'GET', body, headers = {}, ca, l
     'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), ...headers,
   };
   return new Promise((resolve, reject) => {
+    const transportError = (cause) => reject(new Error(`${method} ${path.split('?')[0]} on port ${port}: ${cause.message}`, {
+      cause,
+    }));
     const request = transport({
       hostname: loopback, port, path, method, headers: requestHeaders, ca, localAddress,
       agent: false, signal: AbortSignal.timeout(5_000),
@@ -186,7 +204,7 @@ function send(transport, port, path, { method = 'GET', body, headers = {}, ca, l
       let content = '';
       response.setEncoding('utf8');
       response.on('data', (chunk) => { content += chunk; });
-      response.on('error', reject);
+      response.on('error', transportError);
       response.on('end', () => {
         try {
           const format = response.headers['content-type'] ?? '';
@@ -197,7 +215,7 @@ function send(transport, port, path, { method = 'GET', body, headers = {}, ca, l
         }
       });
     });
-    request.on('error', reject);
+    request.on('error', transportError);
     request.end(payload);
   });
 }
