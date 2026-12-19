@@ -29,6 +29,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y nginx openssl
+      - name: Verify the two systemd worker instances
+        run: |
+          systemd-analyze verify --man=no --instance=3001 ./deploy/systemd/syncslot@.service
+          systemd-analyze verify --man=no --instance=3002 ./deploy/systemd/syncslot@.service
       - run: npm run test:release
         env:
           NGINX_BIN: /usr/sbin/nginx

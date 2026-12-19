@@ -48,7 +48,10 @@ test('the release archive is reproducible and retains the exact Git revision', {
 
   const { stdout } = await run('tar', ['-tzf', firstPath]);
   const paths = stdout.trim().split('\n');
-  for (const required of ['src/server.js', 'web/index.html', 'deploy/nginx/syncslot.conf.example', 'docs/deployment.md']) {
+  for (const required of [
+    'src/server.js', 'src/deployment-check-cli.js', 'web/index.html', 'deploy/nginx/syncslot.conf.example',
+    'deploy/systemd/syncslot@.service', 'deploy/systemd/service.env.example', 'docs/deployment.md',
+  ]) {
     assert.ok(paths.includes('syncslot/' + required), required);
   }
   assert.ok(paths.every((path) => path.startsWith('syncslot/') && !path.split('/').includes('..')));
