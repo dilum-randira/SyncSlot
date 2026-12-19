@@ -34,6 +34,27 @@ node src/server.js
 
 For a TLS-terminating reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` in the service environment and direct users to the proxy’s HTTPS URL. [NGINX setup and staging acceptance suite](staging.md)
 
+## Run two workers with systemd
+
+On Linux, install Node.js 24 or later and unpack a verified release. Place the extracted `syncslot` directory at a root-owned path and point `/opt/syncslot/current` to it. The unit expects Node at `/usr/bin/node`. Adjust `ExecStart` to the installed absolute path if needed.
+
+For a first install, create the `syncslot` system user and group. From the unpacked release directory, install the unit and the shared environment file.
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/syncslot --shell /usr/sbin/nologin syncslot
+sudo install -d -m 0755 /etc/syncslot
+sudo install -m 0644 deploy/systemd/syncslot@.service /etc/systemd/system/syncslot@.service
+sudo install -m 0600 deploy/systemd/service.env.example /etc/syncslot/service.env
+sudoedit /etc/syncslot/service.env
+sudo systemd-analyze verify /etc/systemd/system/syncslot@.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now syncslot@3001.service syncslot@3002.service
+```
+
+Use your real HTTPS origin and configure delivery credentials before public registration. The instances share the environment file and SQLite path, and each instance name sets its loopback port. systemd creates `/var/lib/syncslot` with access for the service account. Keep the active database, its sidecar files and recovery destinations under that directory for this unit. Run database and operator commands as the `syncslot` account with the configured `SYNCSLOT_DB` so the commands and workers can access the same files.
+
+Stop both instances before changing the active database or upgrading a release. Use `journalctl -u syncslot@3001 -u syncslot@3002` to inspect startup and shutdown. [systemd service settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [systemd execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
 ## Verify the running service
 
 From a second terminal, check the liveness and readiness routes:
@@ -44,6 +65,14 @@ curl -fsS http://127.0.0.1:3001/readyz
 ```
 
 Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite schema version and reads the room, slot and booking tables. It returns HTTP 503 if those checks fail. The automated suite separately tests reservation writes.
+
+After configuring NGINX, run the read-only deployment check from the release directory on the host.
+
+```sh
+npm run deploy:check -- https://rooms.example.com
+```
+
+The command prints JSON for the canonical HTTP redirect, the public HTTPS health and readiness routes, and the two loopback readiness routes. Any failure sets a nonzero exit status. Use `--http-port` and two `--worker-port` options if your deployment uses other ports. The certificate must be trusted by Node.js. For a private staging CA, point `NODE_EXTRA_CA_CERTS` to its PEM file when starting the command. [Node.js CA configuration](https://nodejs.org/download/release/v24.11.0/docs/api/cli.html#node_extra_ca_certsfile)
 
 Open `http://127.0.0.1:3001/account`, register an account, then run the operator grant command from the same repository in the second terminal. Set `SYNCSLOT_DB` in that terminal to the same path used by the service.
 

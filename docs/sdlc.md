@@ -27,6 +27,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
 | Database recovery | A verified final backup preserves booking history and the one-active-booking rule after both workers restart on a recovered database. Public writes pause during cutover. | Verified with the recovery CLI and local HTTPS cutover. Release-host rehearsal pending |
 | Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
+| Release-host startup and readiness | Both supervised workers use one SQLite path. A read-only check confirms trusted HTTPS, the canonical redirect, and both workers’ readiness before and after opening public traffic. | systemd unit syntax checked. CLI verified through the unpacked release with NGINX, including a closed gate, stopped workers, and an untrusted certificate. Service startup on the release host pending |
 | Delivery | A fresh checkout builds a checksum-verified archive tied to a Git revision. The unpacked application passes the HTTPS booking race and database cutover. | Verified locally. CI publishes candidates from main after acceptance |
 
 ## Milestones
@@ -66,6 +67,8 @@ Batch publication uses one immediate SQLite write transaction for up to 31 inclu
 The [database recovery guide](database-recovery.md) covers the single-host SQLite setup. Online backups publish a standalone file after schema, integrity, and foreign key checks. Recovery creates a new database file with the original records and clears sessions, temporary sign-in and reset windows, and pending verification and recovery links. The staging suite closes public HTTPS traffic, takes a final backup after both workers stop, and restarts both workers on the recovered path. It checks a booking made after the earlier backup, receipt replay, rejection of the old session and pending reset link, and the one-active-booking rule after reopening.
 
 The [deployment guide](deployment.md) documents the single-host startup configuration. Disable demo seeding for an operator-managed deployment. Health checks distinguish the HTTP process from database readiness. The process test drains an in-flight reservation on shutdown and checks that the booking survives restart. The HTTPS staging suite also covers account limits, secure cookies, operator publishing, concurrent reservation, cancellation and password recovery through the deployment proxy. [HTTPS staging guide](staging.md)
+
+The sample systemd unit runs one worker per port and shares an environment file and a dedicated state directory. Run the host check while maintenance is active after starting both recovered workers, then run it again after reopening. The check reads health routes through the proxy and on each loopback port. The rehearsal also verifies expected booking references and concurrency on disposable inventory. [Deployment guide](deployment.md#run-two-workers-with-systemd)
 
 ## Account recovery
 
