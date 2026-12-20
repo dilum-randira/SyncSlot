@@ -696,6 +696,13 @@ test('operator-managed deployments start empty and report liveness separately fr
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
   assert.equal((await fetch(`${url}/healthz`, { method: 'POST' })).status, 405);
+  const localProbe = url + '/internal/deployment-ready';
+  const identity = await fetch(localProbe);
+  assert.equal(identity.status, 200);
+  assert.match((await identity.json()).databaseIdentity, /^[0-9a-f]{64}$/);
+  const proxied = await fetch(localProbe, { headers: { 'X-Forwarded-Proto': 'https' } });
+  assert.equal(proxied.status, 404);
+  assert.deepEqual(await proxied.json(), { error: 'not_found', message: 'Page not found.' });
 
   const operator = await registerCustomer(url, 'deployment');
   await setOperatorRole(fixture, 'grant', 'deployment@example.test');
@@ -715,6 +722,9 @@ test('operator-managed deployments start empty and report liveness separately fr
     const unhealthy = await requestJson(url, '/readyz', 'GET');
     assert.equal(unhealthy.status, 503);
     assert.deepEqual(unhealthy.body, { status: 'unavailable' });
+    const localUnhealthy = await fetch(localProbe);
+    assert.equal(localUnhealthy.status, 503);
+    assert.deepEqual(await localUnhealthy.json(), { status: 'unavailable' });
     assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
     database.exec(`PRAGMA user_version = ${schemaVersion}`);
     assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
