@@ -88,21 +88,25 @@ export async function startStaging(t) {
     backends = [];
   }
 
-  async function startRecoveredBackends(path) {
+  async function startRecoveredBackends(path, secondPath = path) {
     if (backends.length) throw new Error('Stop both workers before starting the recovered database.');
-    backends = await Promise.all(ports.map((port) => startBackend(path, port)));
+    backends = await Promise.all([
+      startBackend(path, ports[0]),
+      startBackend(secondPath, ports[1]),
+    ]);
   }
 
   function backendReadiness() {
     return Promise.all(ports.map((port) => send(httpRequest, port, '/readyz')));
   }
 
-  async function deploymentCheck({ maintenance = false, trustCertificate = true } = {}) {
+  async function deploymentCheck({ maintenance = false, trustCertificate = true, database } = {}) {
     const args = [
       join(stagingRoot, 'src/deployment-check-cli.js'), publicUrl, '--http-port', String(httpPort),
       ...ports.flatMap((port) => ['--worker-port', String(port)]),
     ];
     if (maintenance) args.push('--maintenance');
+    if (database !== undefined) args.push('--database', database);
     const env = {
       ...process.env,
       NODE_EXTRA_CA_CERTS: trustCertificate ? certificate : undefined,

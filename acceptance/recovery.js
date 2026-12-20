@@ -67,7 +67,7 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   await assert.rejects(staging.deploymentCheck({ maintenance: true }), (error) => {
     assert.equal(error.code, 1);
     const { checks } = JSON.parse(error.stdout);
-    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, false, false]);
+    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, false, false, false]);
     return true;
   });
   await db('backup', final);
@@ -76,18 +76,39 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const verification = await db('verify', recovered);
   assert.match(verification.stdout, /passed integrity and foreign key checks/);
 
+  await staging.startRecoveredBackends(recovered, staging.databasePath);
+  await assert.rejects(staging.deploymentCheck({ maintenance: true, database: recovered }), (error) => {
+    assert.equal(error.code, 1);
+    const { checks } = JSON.parse(error.stdout);
+    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, true, true, false, false]);
+    return true;
+  });
+  t.diagnostic('The maintenance check rejected two ready workers using different SQLite files.');
+  await staging.stopBackends();
+
   await staging.startRecoveredBackends(recovered);
   const workers = await staging.backendReadiness();
   assert.deepEqual(workers.map(({ body }) => body), [{ status: 'ready' }, { status: 'ready' }]);
   assert.equal((await staging.request('/readyz')).status, 503);
-  const gated = await staging.deploymentCheck({ maintenance: true });
-  assert.deepEqual(gated.checks.map(({ status, passed }) => [status, passed]),
+  const gated = await staging.deploymentCheck({ maintenance: true, database: recovered });
+  assert.deepEqual(gated.checks.slice(0, 5).map(({ status, passed }) => [status, passed]),
     [[308, true], [503, true], [503, true], [200, true], [200, true]]);
+  assert.deepEqual(gated.checks.slice(5), [
+    { name: 'shared SQLite database', passed: true },
+    { name: 'expected SQLite database', passed: true },
+  ]);
+  await assert.rejects(staging.deploymentCheck({ maintenance: true, database: staging.databasePath }), (error) => {
+    assert.equal(error.code, 1);
+    const { checks } = JSON.parse(error.stdout);
+    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, true, true, true, false]);
+    return true;
+  });
   await staging.setMaintenance(false);
   assert.equal((await staging.request('/readyz')).status, 200);
-  const reopened = await staging.deploymentCheck();
-  assert.deepEqual(reopened.checks.map(({ status, passed }) => [status, passed]),
+  const reopened = await staging.deploymentCheck({ database: recovered });
+  assert.deepEqual(reopened.checks.slice(0, 5).map(({ status, passed }) => [status, passed]),
     [[308, true], [200, true], [200, true], [200, true], [200, true]]);
+  assert.deepEqual(reopened.checks.slice(5), gated.checks.slice(5));
 
   assert.equal((await staging.request(bookings, { headers: customer })).status, 401);
   const staleReset = await staging.request(resetPath, {
