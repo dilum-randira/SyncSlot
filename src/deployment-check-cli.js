@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { databaseFileIdentity } from './database-identity.js';
 
 function validPort(value) {
   const port = Number(value);
@@ -33,6 +34,29 @@ async function maintenanceResponse(response) {
     && /^[1-9]\d*$/.test(response.headers.get('retry-after') ?? '');
 }
 
+async function probeWorker(port) {
+  let identity;
+  const url = new URL(`http://127.0.0.1:${port}/internal/deployment-ready`);
+  const check = await probe('loopback worker readiness', url, async (response) => {
+    const body = await response.json().catch(() => null);
+    if (response.status !== 200 || body?.status !== 'ready' || typeof body.databaseIdentity !== 'string'
+      || !/^[0-9a-f]{64}$/.test(body.databaseIdentity)) return false;
+    identity = body.databaseIdentity;
+    return true;
+  });
+  return { check, identity };
+}
+
+function compareDatabase(identities, path, shared) {
+  const name = 'expected SQLite database';
+  try {
+    const expected = databaseFileIdentity(path);
+    return { name, passed: shared && identities[0] === expected };
+  } catch (error) {
+    return { name, passed: false, error: error.code ?? error.message };
+  }
+}
+
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -40,12 +64,13 @@ try {
       'http-port': { type: 'string', default: '80' },
       'worker-port': { type: 'string', multiple: true, default: ['3001', '3002'] },
       maintenance: { type: 'boolean', default: false },
+      database: { type: 'string' },
     },
   });
   const origin = URL.parse(positionals[0] ?? '');
   if (positionals.length !== 1 || !origin || origin.protocol !== 'https:' || origin.pathname !== '/'
     || origin.username || origin.password || origin.search || origin.hash) {
-    throw new Error('Use npm run deploy:check -- <https-origin> [--http-port <port>] [--worker-port <port> --worker-port <port>] [--maintenance].');
+    throw new Error('Use npm run deploy:check -- <https-origin> [--http-port <port>] [--worker-port <port> --worker-port <port>] [--maintenance] [--database <path>].');
   }
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     throw new Error('Enable TLS certificate verification before running the deployment check.');
@@ -66,15 +91,18 @@ try {
     : [probe('public HTTPS liveness', liveness, jsonStatus(200, 'ok')),
       probe('public HTTPS readiness', readiness, jsonStatus(200, 'ready'))];
 
-  const checks = await Promise.all([
-    probe('canonical HTTP redirect', http, async (response) => {
-      await response.body?.cancel();
-      return response.status === 308 && response.headers.get('location') === readiness.href;
-    }),
-    ...publicChecks,
-    ...workerPorts.map((port) =>
-      probe('loopback worker readiness', new URL(`http://127.0.0.1:${port}/readyz`), jsonStatus(200, 'ready'))),
+  const redirect = probe('canonical HTTP redirect', http, async (response) => {
+    await response.body?.cancel();
+    return response.status === 308 && response.headers.get('location') === readiness.href;
+  });
+  const [proxy, workers] = await Promise.all([
+    Promise.all([redirect, ...publicChecks]),
+    Promise.all(workerPorts.map(probeWorker)),
   ]);
+  const identities = workers.map(({ identity }) => identity);
+  const shared = Boolean(identities[0]) && identities[0] === identities[1];
+  const checks = [...proxy, ...workers.map(({ check }) => check), { name: 'shared SQLite database', passed: shared }];
+  if (values.database !== undefined) checks.push(compareDatabase(identities, values.database, shared));
   console.log(JSON.stringify({ origin: origin.origin, maintenance: values.maintenance, checks }, null, 2));
   if (checks.some(({ passed }) => !passed)) process.exitCode = 1;
 } catch (error) {

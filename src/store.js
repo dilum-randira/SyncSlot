@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { createCustomerStore } from './customers.js';
+import { databaseFileIdentity } from './database-identity.js';
 import { migrate, schemaVersion } from './migrations.js';
 import { createRoomStore } from './rooms.js';
 import { createScheduleStore, sqliteNow } from './scheduling.js';
@@ -24,8 +25,12 @@ const localCalendar = new Intl.DateTimeFormat('en-CA', {
 export async function openStore(databasePath, { demoData = true } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
+  let location;
+  let openedIdentity;
 
   try {
+    location = database.location();
+    openedIdentity = location === null ? null : databaseFileIdentity(location);
     await enableWriteAheadLog(database);
     database.exec(`
       PRAGMA busy_timeout = 5000;
@@ -98,8 +103,10 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   `);
 
   return {
+    databaseIdentity: openedIdentity,
     isReady() {
       if (readSchemaVersion.get().user_version !== schemaVersion) return false;
+      if (location !== null && databaseFileIdentity(location) !== openedIdentity) return false;
       checkInventory.get();
       return true;
     },

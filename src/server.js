@@ -104,17 +104,24 @@ export async function createApp(databasePath = defaultDatabasePath, {
     try {
       const path = request.url.split('?', 1)[0];
 
-      if (path === '/healthz' || path === '/readyz') {
+      const deploymentProbe = path === '/internal/deployment-ready';
+      if (deploymentProbe && !isDirectLoopback(request)) {
+        return sendJson(response, 404, { error: 'not_found', message: 'Page not found.' });
+      }
+
+      if (path === '/healthz' || path === '/readyz' || deploymentProbe) {
         if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed(response, 'GET, HEAD');
         if (path === '/healthz') return sendJson(response, 200, { status: 'ok' });
 
         let ready = false;
         try {
-          ready = server.listening && store.isReady();
+          ready = server.listening && store.isReady() && (!deploymentProbe || store.databaseIdentity !== null);
         } catch {
           // Readiness can fail when the database is unavailable.
         }
-        return sendJson(response, ready ? 200 : 503, { status: ready ? 'ready' : 'unavailable' });
+        const payload = { status: ready ? 'ready' : 'unavailable' };
+        if (ready && deploymentProbe) payload.databaseIdentity = store.databaseIdentity;
+        return sendJson(response, ready ? 200 : 503, payload);
       }
 
       if (path === '/api/availability') {
@@ -410,6 +417,13 @@ export async function createApp(databasePath = defaultDatabasePath, {
   server.drainAccountMail = () => Promise.allSettled(accountDeliveries);
   server.on('close', () => store.close());
   return server;
+}
+
+function isDirectLoopback(request) {
+  const { remoteAddress, localPort } = request.socket;
+  const host = localPort === 80 ? '127.0.0.1' : '127.0.0.1:' + localPort;
+  return ['127.0.0.1', '::ffff:127.0.0.1'].includes(remoteAddress) && request.headers.host === host
+    && !['forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip'].some((name) => name in request.headers);
 }
 
 function sessionToken(request) {

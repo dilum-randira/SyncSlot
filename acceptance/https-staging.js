@@ -33,12 +33,16 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
   await t.test('the host check requires TLS trust and confirms the redirect and both workers', async () => {
     const report = await staging.deploymentCheck();
     assert.equal(report.origin, staging.publicUrl);
-    assert.deepEqual(report.checks.map(({ status, passed }) => [status, passed]),
+    assert.deepEqual(report.checks.slice(0, 5).map(({ status, passed }) => [status, passed]),
       [[308, true], [200, true], [200, true], [200, true], [200, true]]);
+    assert.deepEqual(report.checks[5], { name: 'shared SQLite database', passed: true });
+    const privateProbe = await staging.request('/internal/deployment-ready');
+    assert.equal(privateProbe.status, 404);
+    assert.doesNotMatch(JSON.stringify(privateProbe.body), /databaseIdentity/);
     await assert.rejects(staging.deploymentCheck({ trustCertificate: false }), (error) => {
       assert.equal(error.code, 1);
       const { checks } = JSON.parse(error.stdout);
-      assert.deepEqual(checks.map(({ passed }) => passed), [true, false, false, true, true]);
+      assert.deepEqual(checks.map(({ passed }) => passed), [true, false, false, true, true, true]);
       assert.equal(checks[1].error, 'DEPTH_ZERO_SELF_SIGNED_CERT');
       return true;
     });
