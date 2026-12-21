@@ -12,6 +12,9 @@ const passwordHint = document.querySelector('#password-hint');
 const identity = document.querySelector('#account-identity');
 const history = document.querySelector('#booking-history');
 const emptyHistory = document.querySelector('#history-empty');
+const historyFilter = document.querySelector('#history-filter');
+const historyView = document.querySelector('#history-view');
+const loadMoreBookings = document.querySelector('#load-more-bookings');
 const status = document.querySelector('#account-status');
 const announcement = document.querySelector('#account-announcement');
 const reload = document.querySelector('#reload-account');
@@ -34,17 +37,28 @@ const bookingStatuses = {
   completed: 'Completed',
   cancelled: 'Cancelled',
 };
+const emptyMessages = {
+  all: 'You don’t have any bookings yet.',
+  active: 'You don’t have any current or upcoming bookings.',
+  past: 'You don’t have any past bookings.',
+  cancelled: 'You don’t have any cancelled bookings.',
+};
 
 let registering = false;
 let recoveryAvailable = false;
 let selectedCancellation;
 let cancellationPending = false;
+let displayedView = 'all';
+let nextBefore = null;
+let historyRequest;
 let verificationToken = takeTokenFromLink();
 
 reload.addEventListener('click', loadAccount);
 toggle.addEventListener('click', () => setMode(!registering));
 form.addEventListener('submit', submitCredentials);
 signOut.addEventListener('click', endSession);
+historyView.addEventListener('change', () => changeHistory());
+loadMoreBookings.addEventListener('click', () => changeHistory(true));
 sendVerification.addEventListener('click', () => verifyAddress('POST', {}));
 confirmVerification.addEventListener('click', () => verifyAddress('PUT', { token: verificationToken }));
 window.addEventListener('hashchange', () => {
@@ -65,7 +79,7 @@ cancelDialog.querySelector('form').addEventListener('submit', (event) => {
 await loadAccount();
 
 async function loadAccount() {
-  if (reload.getAttribute('aria-disabled') === 'true') return;
+  if (reload.getAttribute('aria-disabled') === 'true' || cancellationPending) return;
   reload.setAttribute('aria-disabled', 'true');
   showStatus('Loading account…');
   try {
@@ -148,20 +162,92 @@ async function showAccount(customer) {
   renderVerification(customer, verified, blocked);
 
   if (blocked) {
-    history.replaceChildren();
-    emptyHistory.hidden = true;
+    clearHistory();
     return;
   }
 
-  const response = await fetch('/api/bookings');
-  if (response.status === 401) {
-    showSignedOut();
-    throw new Error('Sign in again to see your bookings.');
-  }
+  await loadHistory(displayedView);
+}
 
-  const { bookings } = await readResponse(response);
-  history.replaceChildren(...bookings.map(bookingRow));
-  emptyHistory.hidden = bookings.length > 0;
+async function changeHistory(append = false) {
+  if (cancellationPending || selectedCancellation || signOut.getAttribute('aria-disabled') === 'true') {
+    historyView.value = displayedView;
+    return;
+  }
+  if (append && (historyRequest || nextBefore === null)) return;
+  try {
+    if (await loadHistory(historyView.value, append)) {
+      showStatus(history.childElementCount ? (append ? 'More bookings loaded.' : 'Booking history updated.') : emptyMessages[displayedView]);
+    }
+  } catch (error) {
+    historyView.value = displayedView;
+    showStatus(error.message, true);
+  }
+}
+
+async function loadHistory(view, append = false) {
+  historyRequest?.abort();
+  const request = new AbortController();
+  historyRequest = request;
+  history.setAttribute('aria-busy', 'true');
+  loadMoreBookings.setAttribute('aria-disabled', 'true');
+  const query = new URLSearchParams({ view });
+  if (append) query.set('before', nextBefore);
+  try {
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+    const response = await fetch('/api/bookings?' + query, { signal });
+    const { bookings, nextBefore: next } = await readResponse(response);
+    if (request.signal.aborted) return false;
+    const rows = bookings.map(bookingRow);
+    if (append) {
+      history.append(...rows);
+      if (document.activeElement === loadMoreBookings) (rows[0]?.querySelector('h3') ?? historyTitle).focus();
+    } else {
+      history.replaceChildren(...rows);
+    }
+    displayedView = view;
+    historyView.value = view;
+    nextBefore = next;
+    historyFilter.hidden = false;
+    loadMoreBookings.hidden = nextBefore === null;
+    renderEmptyHistory();
+    return true;
+  } catch (error) {
+    if (request.signal.aborted) return false;
+    if (error.code === 'sign_in_required') {
+      showSignedOut();
+      throw new Error('Sign in again to see your bookings.');
+    }
+    if (error instanceof TypeError || error.name === 'TimeoutError') {
+      throw new Error(append ? 'Couldn’t load more bookings. Try again.' : 'Couldn’t load booking history. Try again.');
+    }
+    throw error;
+  } finally {
+    if (historyRequest === request) {
+      historyRequest = undefined;
+      loadMoreBookings.setAttribute('aria-disabled', 'false');
+      history.setAttribute('aria-busy', 'false');
+    }
+  }
+}
+
+function renderEmptyHistory() {
+  emptyHistory.textContent = emptyMessages[displayedView];
+  emptyHistory.hidden = history.childElementCount > 0;
+}
+
+function clearHistory() {
+  historyRequest?.abort();
+  historyRequest = undefined;
+  displayedView = 'all';
+  historyView.value = displayedView;
+  nextBefore = null;
+  historyFilter.hidden = true;
+  loadMoreBookings.hidden = true;
+  loadMoreBookings.setAttribute('aria-disabled', 'false');
+  history.setAttribute('aria-busy', 'false');
+  history.replaceChildren();
+  emptyHistory.hidden = true;
 }
 
 function renderVerification(customer, verified, blocked) {
@@ -237,7 +323,7 @@ async function endSession() {
 
 function showSignedOut() {
   const focusWasInHistory = historyPanel.contains(document.activeElement);
-  history.replaceChildren();
+  clearHistory();
   identity.textContent = '';
   operatorLink.hidden = true;
   historyPanel.hidden = true;
@@ -277,7 +363,7 @@ function bookingRow(booking) {
     action.textContent = 'Cancel booking';
     action.setAttribute('aria-label', `Cancel booking for ${booking.room}, ${schedule.textContent}`);
     action.addEventListener('click', () => {
-      if (selectedCancellation || cancellationPending || signOut.getAttribute('aria-disabled') === 'true') return;
+      if (selectedCancellation || cancellationPending || historyRequest || signOut.getAttribute('aria-disabled') === 'true') return;
       selectedCancellation = { booking, action, badge, title };
       cancelDescription.textContent = booking.room + ' · ' + schedule.textContent + '. '
         + reference.textContent + '. Cancelling frees this time for someone else.';

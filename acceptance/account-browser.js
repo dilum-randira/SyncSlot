@@ -63,6 +63,8 @@ test('keyboard users sign in, dismiss cancellation and confirm it with a stable 
   await page.keyboard.press('Tab');
   await waitForFocus(page, '#sign-out');
   await page.keyboard.press('Tab');
+  await waitForFocus(page, '#history-view');
+  await page.keyboard.press('Tab');
   await waitForFocus(page, '.cancel-booking');
   const id = await page.locator(':focus').evaluate((element) => element.closest('li').dataset.bookingId);
   const row = bookingRow(id);
