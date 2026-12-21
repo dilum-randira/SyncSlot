@@ -50,6 +50,7 @@ const minimumPasswordLength = 15;
 const maximumPasswordBytes = 256;
 const minimumResetResponseTime = 60;
 const maxAccountDeliveries = 8;
+const bookingHistoryViews = new Set(['all', 'active', 'past', 'cancelled']);
 
 const headers = {
   'Cache-Control': 'no-store',
@@ -350,7 +351,11 @@ export async function createApp(databasePath = defaultDatabasePath, {
           const customer = store.customers.current(token);
           if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to see your bookings.');
           requireVerifiedAccount(customer);
-          return sendJson(response, 200, { bookings: store.history(customer.id) });
+          const history = readHistoryQuery(request.url.slice(path.length + 1));
+          if (!history) return sendJson(response, 200, { bookings: store.history(customer.id) });
+          const page = store.historyPage(customer.id, history.view, history.before);
+          if (!page) throw new RequestError(400, 'invalid_history_cursor', 'Reload your booking history to continue.');
+          return sendJson(response, 200, page);
         }
         if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
 
@@ -461,6 +466,20 @@ function requireOperator(store, request) {
   if (customer.role !== 'operator') throw new RequestError(403, 'operator_required', 'Room management requires operator access.');
   requireVerifiedAccount(customer);
   return customer;
+}
+
+function readHistoryQuery(query) {
+  const params = new URLSearchParams(query);
+  if (!params.has('view') && !params.has('before')) return null;
+  const view = params.get('view');
+  if (!bookingHistoryViews.has(view) || params.getAll('view').length !== 1) {
+    throw new RequestError(400, 'invalid_history_view', 'Choose a valid booking history view.');
+  }
+  const before = params.get('before');
+  if (params.getAll('before').length > 1 || (before !== null && !/^[a-z0-9_-]{1,128}$/i.test(before))) {
+    throw new RequestError(400, 'invalid_history_cursor', 'Reload your booking history to continue.');
+  }
+  return { view, before };
 }
 
 function readSlotTimes(body) {

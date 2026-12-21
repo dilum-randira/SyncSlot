@@ -15,6 +15,7 @@ const rooms = [
   { id: 'harbour', name: 'Harbour Room', capacity: 4, location: 'Level 2' },
 ];
 const openingHours = ['09:00', '10:30', '13:00', '14:30', '16:00'];
+const historyPageSize = 20;
 const localCalendar = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Colombo',
   year: 'numeric',
@@ -74,7 +75,7 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     FROM bookings WHERE idempotency_key = ?
   `);
 
-  const bookingHistory = database.prepare(`
+  const historyRows = `
     SELECT bookings.id, customer_name AS name, created_at AS createdAt,
       starts_at AS startsAt, ends_at AS endsAt, rooms.name AS room, cancelled_at AS cancelledAt,
       CASE
@@ -86,8 +87,23 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     FROM bookings
     JOIN slots ON slots.id = bookings.slot_id
     JOIN rooms ON rooms.id = slots.room_id
-    WHERE customer_id = ?
+    WHERE customer_id = $customerId`;
+  const bookingHistory = database.prepare(`
+    ${historyRows}
     ORDER BY created_at DESC, bookings.id DESC
+  `);
+  const historyAnchor = database.prepare('SELECT created_at AS createdAt FROM bookings WHERE customer_id = ? AND id = ?');
+  const bookingHistoryPage = database.prepare(`
+    SELECT * FROM (
+      ${historyRows}
+      AND ($createdAt IS NULL OR (created_at, bookings.id) < ($createdAt, $before))
+    )
+    WHERE $view = 'all'
+      OR ($view = 'active' AND status IN ('upcoming', 'in_progress'))
+      OR ($view = 'past' AND status = 'completed')
+      OR ($view = 'cancelled' AND status = 'cancelled')
+    ORDER BY createdAt DESC, id DESC
+    LIMIT ${historyPageSize + 1}
   `);
 
   const cancelActiveBooking = database.prepare(`
@@ -114,7 +130,15 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     schedule: createScheduleStore(database),
     customers: createCustomerStore(database),
     history(customerId) {
-      return bookingHistory.all(customerId);
+      return bookingHistory.all({ customerId });
+    },
+    historyPage(customerId, view, before) {
+      const anchor = before === null ? null : historyAnchor.get(customerId, before);
+      if (before !== null && !anchor) return null;
+      const createdAt = anchor?.createdAt ?? null;
+      const rows = bookingHistoryPage.all({ customerId, createdAt, before, view });
+      const bookings = rows.slice(0, historyPageSize);
+      return { bookings, nextBefore: rows.length > historyPageSize ? bookings.at(-1).id : null };
     },
     cancel(bookingId, customerId) {
       const booking = cancelActiveBooking.get(bookingId, customerId) ?? readCancellation.get(bookingId, customerId);

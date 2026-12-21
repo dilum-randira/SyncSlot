@@ -685,6 +685,70 @@ test('an online backup restores booking history and concurrency on an unused dat
   assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
 
+test('booking history views page with a stable order and an account-scoped cursor', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const { url } = await fixture.start(false, { SYNCSLOT_DEMO_DATA: '0' });
+  const owner = await registerCustomer(url, 'history-owner');
+  const other = await registerCustomer(url, 'history-other');
+  const bookingsUrl = '/api/bookings';
+  const history = (query = '', cookie = owner) => requestJson(url, bookingsUrl + query, 'GET', undefined, cookie);
+  const database = new DatabaseSync(fixture.path);
+
+  try {
+    const account = database.prepare('SELECT id FROM customers WHERE email = ?');
+    const ownerId = account.get('history-owner@example.test').id;
+    const otherId = account.get('history-other@example.test').id;
+    database.exec("INSERT INTO rooms VALUES ('history-room', 'History room', 6, 'Annex')");
+    const slot = database.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)');
+    const booking = database.prepare(`
+      INSERT INTO bookings (id, slot_id, customer_name, created_at, customer_id, cancelled_at)
+      VALUES (?, ?, 'Customer', ?, ?, ?)
+    `);
+    const now = Date.now();
+    const hour = 3_600_000;
+    const tied = '2020-01-01T00:00:00.000Z';
+    const timestamp = (offset) => new Date(now + offset * hour).toISOString();
+    function insert(id, start, customerId = ownerId, cancelledAt = null, createdAt = tied) {
+      slot.run(id, 'history-room', timestamp(start), timestamp(start + 0.5));
+      booking.run(id, id, createdAt, customerId, cancelledAt);
+    }
+
+    insert('in-progress', -0.25);
+    insert('past-00', -1);
+    insert('cancelled-00', 1, ownerId, tied);
+    insert('other-booking', 2, otherId);
+    for (let index = 0; index < 21; index++) {
+      insert('upcoming-' + String(index).padStart(2, '0'), index + 3);
+    }
+    assert.equal((await history()).body.bookings.length, 24);
+
+    const first = await history('?view=active');
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body.bookings.map(({ id }) => id),
+      Array.from({ length: 20 }, (_, index) => 'upcoming-' + String(20 - index).padStart(2, '0')));
+    assert.equal(first.body.nextBefore, 'upcoming-01');
+
+    insert('newer-booking', 30, ownerId, null, '2020-01-02T00:00:00.000Z');
+    const second = await history('?view=active&before=upcoming-01');
+    assert.deepEqual(second.body.bookings.map(({ id, status }) => [id, status]),
+      [['upcoming-00', 'upcoming'], ['in-progress', 'in_progress']]);
+    assert.equal(second.body.nextBefore, null);
+    for (const [view, id, status] of [['past', 'past-00', 'completed'], ['cancelled', 'cancelled-00', 'cancelled']]) {
+      const result = await history('?view=' + view);
+      assert.deepEqual(result.body.bookings.map((row) => [row.id, row.status]), [[id, status]]);
+      assert.equal(result.body.nextBefore, null);
+    }
+
+    assert.equal((await history('?view=all&before=other-booking')).body.error, 'invalid_history_cursor');
+    assert.equal((await history('?view=all&before=upcoming-01', other)).body.error, 'invalid_history_cursor');
+    assert.equal((await history('?view=all&before=upcoming-01', '')).status, 401);
+    assert.equal((await history('?view=invalid')).body.error, 'invalid_history_view');
+    assert.equal((await history('?view=active&before=')).body.error, 'invalid_history_cursor');
+  } finally {
+    database.close();
+  }
+});
+
 test('operator-managed deployments start empty and report liveness separately from readiness', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
   const configuration = { SYNCSLOT_DEMO_DATA: '0' };
