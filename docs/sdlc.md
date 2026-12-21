@@ -18,7 +18,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Password recovery | A verified customer can use an expiring link once to change their password. Existing sessions end and booking history remains available after sign-in. | Verified with the local outbox and cross-process tests |
 | Production email delivery | The release host sends verification and recovery messages through a configured provider and verifies delivery and failure handling. | Resend verified against a local stub. Live inbox pending |
 | HTTPS staging | The reverse proxy serves secure sessions, limits account writes per client and preserves booking concurrency across two workers. | Verified locally through NGINX. Release-host rehearsal pending |
-| Booking history | Signed-in customers can review their own reservations across sessions. Guest bookings retain their original status. | Implemented |
+| Booking history | Signed-in customers can review their own reservations across sessions, filter current, past or cancelled bookings, and retrieve older pages without duplicates. Guest bookings retain their original status. | API, Chromium and recovered-database acceptance cover private views, stable paging and cancellation history. Manual screen-reader checks pending |
 | Cancellation | Customers can cancel upcoming reservations they own. History retains the original receipt and the released slot can have only one replacement booking. | API integration tests and browser flow verified |
 | Recovery accessibility | Customers can request a reset, correct the affected password field and reach sign-in using the keyboard. | Chromium flow and automated scanning passed. Manual screen-reader pass pending |
 | Keyboard booking management | Customers can sign in, reach history, dismiss or confirm cancellation, and continue after a retry or session expiry. Cancelled bookings keep their references. | Verified in Chromium at 320 px and 390 px, including cancellation results in the accessibility tree |
@@ -49,6 +49,8 @@ SQLite supports the first single-host deployment. Evaluate PostgreSQL if indepen
 The account identity comes from a server-validated session, and the same booking insert saves the associated owner. Existing reservations have no account owner. Session cookies use HttpOnly and SameSite=Strict, with Secure enabled for HTTPS hosting. The database stores salted scrypt password hashes and a hash of each session token. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
 
 Cancellation updates an owned, upcoming booking in one database statement. The same write removes the booking from the active-slot index. The booking record and request key remain in history. Repeat cancellations return the first cancellation timestamp, and a replay after cancellation returns the cancelled receipt. Clients that send request keys must use a new key to rebook the slot.
+
+The customer history page loads 20 records at a time. It orders by creation timestamp and booking reference, and uses the last returned reference as a cursor tied to the signed-in account. Older pages continue from that reference when new bookings arrive. The active view groups upcoming and in-progress reservations. Cancelling an upcoming booking moves it to the cancelled view with its original reference.
 
 ## Browser acceptance
 

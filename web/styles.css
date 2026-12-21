@@ -207,6 +207,8 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 }
 
 #sign-out { margin: 0; }
+#history-filter { flex-wrap: wrap; margin-top: 16px; }
+#history-view { max-width: 100%; }
 .account-note { color: var(--muted); font-size: .88rem; }
 #history-empty { margin-top: 16px; }
 .booking-history { list-style: none; padding: 0; margin: 18px 0 0; }

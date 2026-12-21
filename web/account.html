@@ -64,8 +64,18 @@
           <button id="confirm-verification" class="secondary" type="button" hidden>Verify email</button>
         </div>
       </section>
+      <div id="history-filter" class="filter" hidden>
+        <label for="history-view">Show bookings</label>
+        <select id="history-view">
+          <option value="all">All bookings</option>
+          <option value="active">Current and upcoming</option>
+          <option value="past">Past</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      </div>
       <p id="history-empty" class="account-note" hidden>You don’t have any bookings yet.</p>
       <ul id="booking-history" class="booking-history"></ul>
+      <button id="load-more-bookings" class="secondary" type="button" hidden>Load more bookings</button>
     </section>
     <dialog id="cancel-dialog" aria-labelledby="cancel-title" aria-describedby="cancel-description">
       <h2 id="cancel-title">Cancel this booking?</h2>

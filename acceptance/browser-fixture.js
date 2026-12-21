@@ -18,7 +18,7 @@ after(async () => {
   await browser?.close();
 });
 
-export async function newBookingPage(t, width = 390, { mail = false } = {}) {
+export async function newBookingPage(t, width = 390, { mail = false, slotCount = 3 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-booking-browser-'));
   const path = join(directory, 'browser.sqlite');
   const messages = [];
@@ -41,7 +41,7 @@ export async function newBookingPage(t, width = 390, { mail = false } = {}) {
     const nextDay = new Date(Date.now() + 2 * 86_400_000);
     nextDay.setUTCHours(6, 0, 0, 0);
     const insert = database.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)');
-    for (const index of [0, 1, 2]) {
+    for (let index = 0; index < slotCount; index++) {
       const startsAt = new Date(nextDay.getTime() + index * 3_600_000);
       const endsAt = new Date(startsAt.getTime() + 3_600_000);
       insert.run('slot-' + index, 'booking-room', startsAt.toISOString(), endsAt.toISOString());

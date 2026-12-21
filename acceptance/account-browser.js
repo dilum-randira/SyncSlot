@@ -11,12 +11,13 @@ const cancellationUrl = '**/api/bookings/*/cancellation';
 const keep = '#cancel-dialog button[value="keep"]';
 const confirm = '#cancel-dialog button[value="confirm"]';
 
-async function newHistory(t, { width = 390, signedIn = true } = {}) {
-  const { page, origin } = await newBookingPage(t, width);
+async function newHistory(t, { width = 390, signedIn = true, bookingCount = 2 } = {}) {
+  const { page, origin } = await newBookingPage(t, width, { slotCount: Math.max(3, bookingCount) });
   const registered = await page.request.post(origin + '/api/account', { data: credentials });
   assert.equal(registered.status(), 201);
   const bookings = [];
-  for (const slotId of ['slot-0', 'slot-1']) {
+  for (let index = 0; index < bookingCount; index++) {
+    const slotId = 'slot-' + index;
     const booked = await page.request.post(origin + '/api/bookings', {
       data: { slotId, name: credentials.name },
     });
@@ -62,6 +63,8 @@ test('keyboard users sign in, dismiss cancellation and confirm it with a stable 
 
   await page.keyboard.press('Tab');
   await waitForFocus(page, '#sign-out');
+  await page.keyboard.press('Tab');
+  await waitForFocus(page, '#history-view');
   await page.keyboard.press('Tab');
   await waitForFocus(page, '.cancel-booking');
   const id = await page.locator(':focus').evaluate((element) => element.closest('li').dataset.bookingId);
@@ -224,4 +227,76 @@ test('a booking that started during review provides a focused history result', {
   assert.equal(await page.locator(row + ' .cancel-booking').count(), 0);
   assert.equal(await page.locator(row + ' .booking-status').textContent(), 'Started');
   assert.match(await page.locator('#account-announcement').textContent(), /already started/);
+});
+
+test('cancellation moves a reservation from current bookings to the cancelled view', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking, another] } = await newHistory(t, { width: 320 });
+  const view = page.getByLabel('Show bookings');
+  await view.selectOption('active');
+  const cancelled = bookingRow(booking.id);
+  await page.locator(cancelled).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Booking history updated.' }).waitFor();
+
+  await confirmCancellation(page, booking.id);
+  await waitForFocus(page, '#history-title');
+  await page.locator(cancelled).waitFor({ state: 'detached' });
+  assert.equal(await page.locator(bookingRow(another.id)).isVisible(), true);
+  assert.match(await page.locator('#account-announcement').textContent(), /Find it under Cancelled/);
+
+  await view.selectOption('cancelled');
+  await page.locator(cancelled + ' .booking-status').filter({ hasText: 'Cancelled' }).waitFor();
+  assert.equal(await page.locator('#booking-reference-' + booking.id).textContent(), 'Reference ' + booking.id);
+  assert.equal(await page.locator('#booking-history li').count(), 1);
+  assert.equal(await page.locator(cancelled + ' .cancel-booking').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
+test('loading another history page keeps the list and focuses the first new receipt', { timeout: 25_000 }, async (t) => {
+  const { page, bookings } = await newHistory(t, { width: 320, bookingCount: 22 });
+  const list = page.locator('#booking-history li');
+  const more = page.getByRole('button', { name: 'Load more bookings' });
+  await more.waitFor();
+  assert.equal(await list.count(), 20);
+  await more.press('Enter');
+  await waitForFocus(page, '#booking-history li:nth-child(21) h3');
+  assert.equal(await list.count(), 22);
+  assert.equal(await more.isVisible(), false);
+  const ids = await list.evaluateAll((rows) => rows.map((row) => row.dataset.bookingId));
+  assert.deepEqual(ids.sort(), bookings.map(({ id }) => id).sort());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
+test('a newer history view wins when an earlier request is slow', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking] } = await newHistory(t);
+  await page.locator(bookingRow(booking.id)).waitFor();
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  await page.route(/\/api\/bookings\?view=active$/, async (route) => {
+    const response = await route.fetch();
+    arrived.resolve();
+    try {
+      await release.promise;
+      await route.fulfill({ response });
+    } finally {
+      finished.resolve();
+    }
+  });
+
+  const view = page.getByLabel('Show bookings');
+  try {
+    await view.focus();
+    await view.selectOption('active');
+    await arrived.promise;
+    await view.selectOption('past');
+    const empty = page.locator('#history-empty').filter({ hasText: 'You don’t have any past bookings.' });
+    await empty.waitFor();
+    release.resolve();
+    await finished.promise;
+    await waitForFocus(page, '#history-view');
+    assert.equal(await view.inputValue(), 'past');
+    assert.equal(await page.locator('#booking-history li').count(), 0);
+  } finally {
+    release.resolve();
+  }
 });
