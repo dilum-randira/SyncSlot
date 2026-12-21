@@ -404,8 +404,15 @@ async function cancelBooking({ booking, action, badge, title }) {
     }
 
     await readResponse(response);
-    markCancellationResult(action, badge, title, 'Cancelled');
-    showStatus('Booking cancelled.');
+    if (displayedView === 'active') {
+      if (document.activeElement === action) historyTitle.focus();
+      action.closest('li').remove();
+      renderEmptyHistory();
+      showStatus('Booking cancelled. Find it under Cancelled.');
+    } else {
+      markCancellationResult(action, badge, title, 'Cancelled');
+      showStatus('Booking cancelled.');
+    }
   } catch (error) {
     if (error.code === 'booking_started') markCancellationResult(action, badge, title, 'Started');
     if (error.name === 'TimeoutError' || error instanceof TypeError || error instanceof SyntaxError) {
@@ -428,6 +435,8 @@ function setCancellationPending(pending) {
   cancellationPending = pending;
   signOut.setAttribute('aria-disabled', String(pending));
   history.setAttribute('aria-busy', String(pending));
+  historyView.setAttribute('aria-disabled', String(pending));
+  loadMoreBookings.setAttribute('aria-disabled', String(pending));
   for (const button of history.querySelectorAll('.cancel-booking')) {
     button.setAttribute('aria-disabled', String(pending));
   }

@@ -227,3 +227,25 @@ test('a booking that started during review provides a focused history result', {
   assert.equal(await page.locator(row + ' .booking-status').textContent(), 'Started');
   assert.match(await page.locator('#account-announcement').textContent(), /already started/);
 });
+
+test('cancellation moves a reservation from current bookings to the cancelled view', { timeout: 25_000 }, async (t) => {
+  const { page, bookings: [booking, another] } = await newHistory(t, { width: 320 });
+  const view = page.getByLabel('Show bookings');
+  await view.selectOption('active');
+  const cancelled = bookingRow(booking.id);
+  await page.locator(cancelled).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Booking history updated.' }).waitFor();
+
+  await confirmCancellation(page, booking.id);
+  await waitForFocus(page, '#history-title');
+  await page.locator(cancelled).waitFor({ state: 'detached' });
+  assert.equal(await page.locator(bookingRow(another.id)).isVisible(), true);
+  assert.match(await page.locator('#account-announcement').textContent(), /Find it under Cancelled/);
+
+  await view.selectOption('cancelled');
+  await page.locator(cancelled + ' .booking-status').filter({ hasText: 'Cancelled' }).waitFor();
+  assert.equal(await page.locator('#booking-reference-' + booking.id).textContent(), 'Reference ' + booking.id);
+  assert.equal(await page.locator('#booking-history li').count(), 1);
+  assert.equal(await page.locator(cancelled + ' .cancel-booking').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
