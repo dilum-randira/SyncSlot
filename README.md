@@ -18,6 +18,8 @@ Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address o
 
 Open **My bookings** to create an account, sign in, or review the room, time, and reference for each reservation made while signed in. Guest reservations continue to hold their slots and do not transfer into customer accounts. Sign-out invalidates the current session. Sessions expire after 24 hours. After five unsuccessful sign-in checks for the same email, wait until the five-minute window expires. The sign-in page shows the remaining wait. With account mail enabled, a customer can verify their email and use **Forgot password?** to recover access. [Deployment and local testing guide](docs/deployment.md#configure-account-email)
 
+Use **Show bookings** to find current and upcoming, past, or cancelled reservations. **Load more bookings** adds older matches to the list when available.
+
 Choose **Cancel booking** next to an upcoming reservation, then confirm. The cancelled reservation keeps its reference in history and releases its time for someone else to book. Customer cancellation is available for reservations made while signed in, up to the start time.
 
 When upgrading a shared database from an earlier build, stop all SyncSlot processes using that file before starting the new build.
@@ -73,6 +75,7 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `GET /api/availability` | Lists demo rooms and future bookable or booked slots. |
 | `POST /api/bookings` with `slotId` and `name` | Creates a guest reservation or links it to the signed-in account. An optional `Idempotency-Key` makes successful submissions safely repeatable. |
 | `GET /api/bookings` | Lists the signed-in account’s bookings and their statuses. |
+| `GET /api/bookings?view=all` | Returns up to 20 of the signed-in account’s bookings per page. Views are `all`, `active` for upcoming and in progress, `past` for completed, and `cancelled`. Pass the response’s `nextBefore` value as `before` with the same view to fetch the next page. A null cursor means the page is the last. |
 | `PUT /api/bookings/{id}/cancellation` | Cancels an upcoming reservation owned by the signed-in account. Repeats return the original cancellation timestamp. |
 | `POST /api/account` with `name`, `email`, and `password` | Creates an account and starts a session. |
 | `GET /api/account` | Reports the current account or a signed-out state. |
