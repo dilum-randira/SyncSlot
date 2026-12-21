@@ -122,6 +122,10 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const history = await staging.request(bookings, { headers: session });
   assert.equal(history.status, 200);
   assert.deepEqual(history.body.bookings.map(({ id }) => id).sort(), [first.body.id, late.body.id].sort());
+  const page = await staging.request(bookings + '?view=active', { headers: session });
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.body.bookings.map(({ id }) => id).sort(), [first.body.id, late.body.id].sort());
+  assert.equal(page.body.nextBefore, null);
   assert.equal((await staging.request('/api/operator/rooms', { headers: session })).status, 200);
 
   const replay = await book(lateSlot, lateKey, session);
