@@ -16,7 +16,7 @@
   </header>
   <main class="operator-page">
     <div class="intro">
-      <h1>Manage rooms</h1>
+      <h1 id="operator-title" tabindex="-1">Manage rooms</h1>
       <p>Add rooms and update the information customers see when booking.</p>
     </div>
     <p id="operator-status" class="notice" role="status">Loading rooms…</p>
@@ -42,6 +42,27 @@
           <input id="room-capacity" type="number" min="1" step="1" inputmode="numeric" required>
           <button id="save-room" class="primary" type="submit">Save room</button>
         </form>
+      </section>
+      <section class="panel booking-lookup" aria-labelledby="booking-lookup-title">
+        <h2 id="booking-lookup-title">Find a booking</h2>
+        <form id="booking-lookup">
+          <label for="booking-lookup-reference">Booking reference</label>
+          <div class="lookup-controls">
+            <input id="booking-lookup-reference" type="text" maxlength="128" autocomplete="off" spellcheck="false" required>
+            <button id="lookup-booking" class="primary" type="submit">Find booking</button>
+          </div>
+        </form>
+        <p id="booking-lookup-status" class="account-note" role="status" aria-atomic="true"></p>
+        <section id="booking-lookup-result" aria-labelledby="booking-lookup-room" hidden>
+          <h3 id="booking-lookup-room" tabindex="-1"
+            aria-describedby="booking-lookup-location booking-lookup-time booking-lookup-state booking-lookup-id"></h3>
+          <dl>
+            <dt>Location</dt><dd id="booking-lookup-location"></dd>
+            <dt>Time</dt><dd id="booking-lookup-time"></dd>
+            <dt>Status</dt><dd id="booking-lookup-state"></dd>
+            <dt>Reference</dt><dd id="booking-lookup-id"></dd>
+          </dl>
+        </section>
       </section>
     </div>
   </main>

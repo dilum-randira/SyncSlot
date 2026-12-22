@@ -11,11 +11,29 @@ const newRoom = document.querySelector('#new-room');
 const signIn = document.querySelector('#operator-sign-in');
 const reload = document.querySelector('#reload-rooms');
 const status = document.querySelector('#operator-status');
+const lookupForm = document.querySelector('#booking-lookup');
+const referenceField = document.querySelector('#booking-lookup-reference');
+const lookupButton = document.querySelector('#lookup-booking');
+const lookupStatus = document.querySelector('#booking-lookup-status');
+const lookupResult = document.querySelector('#booking-lookup-result');
+const resultTitle = document.querySelector('#booking-lookup-room');
+const slotTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
+});
+const bookingStatuses = {
+  upcoming: 'Upcoming',
+  in_progress: 'In progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
 
 let rooms = [];
 let selectedRoom;
+let lookupRequest;
 
 form.addEventListener('submit', saveRoom);
+lookupForm.addEventListener('submit', lookupBooking);
+referenceField.addEventListener('input', clearLookup);
 newRoom.addEventListener('click', () => editRoom(undefined, true));
 reload.addEventListener('click', loadRooms);
 await loadRooms();
@@ -112,13 +130,65 @@ async function readResult(response) {
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
+      const focusedInManagement = management.contains(document.activeElement);
       management.hidden = true;
       signIn.hidden = response.status !== 401;
+      clearLookup();
+      showStatus(data.message, true);
+      if (focusedInManagement) (signIn.hidden ? document.querySelector('#operator-title') : signIn).focus();
     }
     throw Object.assign(new Error(data.message), { status: response.status });
   }
   signIn.hidden = true;
   return data;
+}
+
+async function lookupBooking(event) {
+  event.preventDefault();
+  if (lookupRequest) return;
+  clearLookup();
+  const request = new AbortController();
+  lookupRequest = request;
+  lookupButton.setAttribute('aria-disabled', 'true');
+  lookupStatus.textContent = 'Looking up booking…';
+
+  try {
+    const response = await fetch('/api/operator/bookings/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: referenceField.value.trim() }),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
+    });
+    if (request.signal.aborted) return;
+    const { booking } = await readResult(response);
+    if (request.signal.aborted) return;
+    resultTitle.textContent = booking.room;
+    document.querySelector('#booking-lookup-location').textContent = booking.location;
+    document.querySelector('#booking-lookup-time').textContent =
+      slotTime.formatRange(new Date(booking.startsAt), new Date(booking.endsAt)) + ' SLST';
+    document.querySelector('#booking-lookup-state').textContent = bookingStatuses[booking.status];
+    document.querySelector('#booking-lookup-id').textContent = booking.id;
+    lookupResult.hidden = false;
+    if (lookupForm.contains(document.activeElement)) resultTitle.focus();
+    lookupStatus.textContent = 'Booking found.';
+  } catch (error) {
+    if (request.signal.aborted) return;
+    lookupStatus.textContent = error.status && error.status < 500
+      ? error.message : 'Couldn’t look up the booking. Try again.';
+  } finally {
+    if (lookupRequest === request) {
+      lookupRequest = undefined;
+      lookupButton.setAttribute('aria-disabled', 'false');
+    }
+  }
+}
+
+function clearLookup() {
+  lookupRequest?.abort();
+  lookupRequest = undefined;
+  lookupButton.setAttribute('aria-disabled', 'false');
+  lookupStatus.textContent = '';
+  lookupResult.hidden = true;
 }
 
 function setPending(pending) {

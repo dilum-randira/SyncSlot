@@ -242,6 +242,15 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 .operator-page > .notice { margin: 0 0 12px; }
 #new-room { margin: 0; }
 .room-editor { margin-top: 16px; }
+.booking-lookup { grid-column: 1 / -1; }
+#booking-lookup { margin-top: 16px; }
+.lookup-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+.lookup-controls input { flex: 1 1 240px; min-width: 0; max-width: 430px; }
+#booking-lookup-status { margin-top: 10px; }
+#booking-lookup-result { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+#booking-lookup-result dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 8px 0 0; }
+#booking-lookup-result dt { font-weight: 650; }
+#booking-lookup-result dd { margin: 0; overflow-wrap: anywhere; }
 #operator-rooms .text-button { margin-top: 4px; }
 
 #slot-sign-in { display: inline-flex; align-items: center; }
