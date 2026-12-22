@@ -248,6 +248,7 @@ input[aria-invalid="true"] { border-color: #7e2928; }
 .lookup-controls input { flex: 1 1 240px; min-width: 0; max-width: 430px; }
 #booking-lookup-status { margin-top: 10px; }
 #booking-lookup-result { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+#booking-lookup-room { overflow-wrap: anywhere; }
 #booking-lookup-result dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 8px 0 0; }
 #booking-lookup-result dt { font-weight: 650; }
 #booking-lookup-result dd { margin: 0; overflow-wrap: anywhere; }
