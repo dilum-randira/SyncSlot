@@ -75,18 +75,22 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     FROM bookings WHERE idempotency_key = ?
   `);
 
-  const historyRows = `
-    SELECT bookings.id, customer_name AS name, created_at AS createdAt,
+  const bookingSummary = `
+      bookings.id,
       starts_at AS startsAt, ends_at AS endsAt, rooms.name AS room, cancelled_at AS cancelledAt,
       CASE
         WHEN cancelled_at IS NOT NULL THEN 'cancelled'
         WHEN starts_at > ${sqliteNow} THEN 'upcoming'
         WHEN ends_at > ${sqliteNow} THEN 'in_progress'
         ELSE 'completed'
-      END AS status
+      END AS status`;
+  const bookingRooms = `
     FROM bookings
     JOIN slots ON slots.id = bookings.slot_id
-    JOIN rooms ON rooms.id = slots.room_id
+    JOIN rooms ON rooms.id = slots.room_id`;
+  const historyRows = `
+    SELECT ${bookingSummary}, customer_name AS name, created_at AS createdAt
+    ${bookingRooms}
     WHERE customer_id = $customerId`;
   const bookingHistory = database.prepare(`
     ${historyRows}
@@ -104,6 +108,12 @@ export async function openStore(databasePath, { demoData = true } = {}) {
       OR ($view = 'cancelled' AND status = 'cancelled')
     ORDER BY createdAt DESC, id DESC
     LIMIT ${historyPageSize + 1}
+  `);
+  const operatorBooking = database.prepare(`
+    SELECT ${bookingSummary}, rooms.location
+    ${bookingRooms}
+    WHERE bookings.id = ?
+      AND EXISTS (SELECT 1 FROM customers WHERE id = ? AND role = 'operator')
   `);
 
   const cancelActiveBooking = database.prepare(`
@@ -129,6 +139,9 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     rooms: catalog,
     schedule: createScheduleStore(database),
     customers: createCustomerStore(database),
+    lookupBooking(reference, operatorId) {
+      return operatorBooking.get(reference, operatorId);
+    },
     history(customerId) {
       return bookingHistory.all({ customerId });
     },

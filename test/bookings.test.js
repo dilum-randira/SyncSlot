@@ -685,6 +685,45 @@ test('an online backup restores booking history and concurrency on an unused dat
   assert.equal((await requestJson(first.url, '/api/bookings', 'GET', undefined, cookie)).status, 200);
 });
 
+test('operators can verify exact booking references without receiving customer details', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const customer = await registerCustomer(first.url, 'lookup-customer');
+  const operator = await registerCustomer(first.url, 'lookup-operator');
+  await setOperatorRole(fixture, 'grant', 'lookup-operator@example.test');
+  const inventory = await availability(first.url);
+  const [ownedSlot, guestSlot] = inventory.slots.filter(isStableSlot);
+  const owned = await requestJson(first.url, '/api/bookings', 'POST', { slotId: ownedSlot.id, name: 'Private name' }, customer);
+  const guest = await reserve(first.url, guestSlot.id, 'Private guest name');
+  assert.equal(owned.status, 201);
+  assert.equal(guest.status, 201);
+
+  const endpoint = '/api/operator/bookings/lookup';
+  const lookup = (reference, cookie = operator) => requestJson(second.url, endpoint, 'POST', { reference }, cookie);
+  assert.equal((await lookup(owned.body.id, '')).status, 401);
+  assert.equal((await lookup(owned.body.id, customer)).status, 403);
+  assert.equal((await requestJson(second.url, endpoint, 'GET', undefined, operator)).status, 405);
+  assert.equal((await lookup(owned.body.id.slice(0, 8))).status, 404);
+  assert.equal((await lookup('/not-a-reference')).status, 400);
+
+  const room = inventory.rooms.find(({ id }) => id === ownedSlot.roomId);
+  const expected = {
+    id: owned.body.id, room: room.name, location: room.location, startsAt: ownedSlot.startsAt, endsAt: ownedSlot.endsAt,
+    status: 'upcoming', cancelledAt: null,
+  };
+  assert.deepEqual((await lookup('  ' + owned.body.id + '  ')).body, { booking: expected });
+  assert.equal((await lookup(guest.body.id)).body.booking.id, guest.body.id);
+
+  const cancellation = await requestJson(first.url, '/api/bookings/' + owned.body.id + '/cancellation', 'PUT', undefined, customer);
+  assert.equal(cancellation.status, 200);
+  assert.deepEqual((await lookup(owned.body.id)).body, {
+    booking: { ...expected, status: 'cancelled', cancelledAt: cancellation.body.cancelledAt },
+  });
+
+  await setOperatorRole(fixture, 'revoke', 'lookup-operator@example.test');
+  assert.equal((await lookup(owned.body.id)).status, 403);
+});
+
 test('booking history views page with a stable order and an account-scoped cursor', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
   const { url } = await fixture.start(false, { SYNCSLOT_DEMO_DATA: '0' });
