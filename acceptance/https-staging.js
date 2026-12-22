@@ -185,6 +185,18 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.equal(replacement.status, 201);
     assert.notEqual(replacement.body.id, receipt.id);
 
+    const lookup = '/api/operator/bookings/lookup';
+    const oldReference = { reference: receipt.id };
+    assert.equal((await request(lookup, { method: 'POST', headers: customer, body: oldReference })).status, 403);
+    const oldResult = await request(lookup, { method: 'POST', headers: operator, body: oldReference });
+    assert.equal(oldResult.status, 200);
+    assert.equal(oldResult.body.booking.id, receipt.id);
+    assert.equal(oldResult.body.booking.status, 'cancelled');
+    const newResult = await request(lookup, { method: 'POST', headers: operator, body: { reference: replacement.body.id } });
+    assert.equal(newResult.status, 200);
+    assert.equal(newResult.body.booking.id, replacement.body.id);
+    assert.equal(newResult.body.booking.status, 'upcoming');
+
     const reset = '/api/account/password-reset';
     assert.equal((await request(reset, { method: 'POST', body: { email: customerEmail } })).status, 202);
     const token = await readToken(staging, customerEmail, '/reset', 'reset');
