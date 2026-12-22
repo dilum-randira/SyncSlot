@@ -34,6 +34,8 @@ npm run operator -- grant operator@example.com
 
 Reload **My bookings** and open **Manage rooms** to add a room or edit its name, location, and capacity. Edits keep existing reservations associated with the room. New rooms start with an empty schedule.
 
+Use **Find a booking** in **Manage rooms** and paste the customer’s full reference. The result shows the room, location, time in Sri Lanka Standard Time, and booking status. Guest and cancelled references work the same way. The lookup shows booking details and leaves the reservation untouched.
+
 Open **Schedule** for a room to publish one-hour slots in Sri Lanka Standard Time. Choose **Withdraw** to remove an unbooked slot from customer availability. Choose **Reopen** to publish it again if the time is still free. Booked slots stay published. A withdrawn slot keeps its original start time, so reopening is the way to publish that exact start again.
 
 Use **Publish across dates** to repeat the same start time across an inclusive range of up to 31 calendar days in Sri Lanka Standard Time. Select **Monday to Friday only** to skip weekends. Matching published slots are kept with their existing bookings. If a date conflicts with existing inventory, the entire batch is rolled back and the page shows the date to check.
@@ -86,6 +88,7 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | `POST /api/session` with `email` and `password` | Signs in and sets a session cookie. HTTP 429 includes `Retry-After` when the sign-in limit is reached. |
 | `DELETE /api/session` | Signs out and revokes the session. |
 | `GET /api/operator/rooms` | Lists rooms for a signed-in operator. |
+| `POST /api/operator/bookings/lookup` with `reference` | Returns one matching booking’s room, location, times and status for a signed-in operator. The response omits customer details. An unknown reference returns HTTP 404. |
 | `POST /api/operator/rooms` with `name`, `location`, and `capacity` | Adds a room. |
 | `PUT /api/operator/rooms/{id}` with the same fields | Updates the room and retains its ID. |
 | `GET /api/operator/rooms/{id}/slots` | Lists the room’s upcoming published, booked, and withdrawn slots. |

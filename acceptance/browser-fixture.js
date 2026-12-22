@@ -56,7 +56,7 @@ export async function newBookingPage(t, width = 390, { mail = false, slotCount =
   context = await browser.newContext({ viewport: { width, height: 844 } });
   const page = await context.newPage();
   page.setDefaultTimeout(5_000);
-  return { page, origin, messages };
+  return { page, origin, messages, databasePath: path };
 }
 
 export async function waitForFocus(page, selector) {

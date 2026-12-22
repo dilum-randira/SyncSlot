@@ -127,6 +127,17 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   assert.deepEqual(page.body.bookings.map(({ id }) => id).sort(), [first.body.id, late.body.id].sort());
   assert.equal(page.body.nextBefore, null);
   assert.equal((await staging.request('/api/operator/rooms', { headers: session })).status, 200);
+  const lookup = (headers) => staging.request('/api/operator/bookings/lookup', {
+    method: 'POST', headers, body: { reference: late.body.id },
+  });
+  assert.equal((await lookup(customer)).status, 401);
+  const recoveredBooking = await lookup(session);
+  assert.equal(recoveredBooking.status, 200);
+  assert.deepEqual(recoveredBooking.body.booking, {
+    id: late.body.id, room: 'Recovery room', location: 'Test floor', status: 'upcoming', cancelledAt: null,
+    startsAt: new Date(firstHour + 3_600_000).toISOString(), endsAt: new Date(firstHour + 7_200_000).toISOString(),
+  });
+  t.diagnostic('A fresh operator session found the original booking reference after recovery.');
 
   const replay = await book(lateSlot, lateKey, session);
   assert.equal(replay.status, 200);

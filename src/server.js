@@ -331,6 +331,23 @@ export async function createApp(databasePath = defaultDatabasePath, {
         }
       }
 
+      if (path === '/api/operator/bookings/lookup') {
+        if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+        requireSameOrigin(request);
+        requireOperator(store, request);
+        const body = await readJson(request);
+        const operator = requireOperator(store, request);
+        const reference = typeof body?.reference === 'string' ? body.reference.trim() : '';
+        if (!/^[a-z0-9_-]{1,128}$/i.test(reference)) {
+          throw new RequestError(400, 'invalid_booking_reference', 'Enter a complete booking reference.');
+        }
+
+        const booking = store.lookupBooking(reference, operator.id);
+        if (booking) return sendJson(response, 200, { booking });
+        requireOperator(store, request);
+        throw new RequestError(404, 'booking_not_found', 'No booking matches this reference.');
+      }
+
       const cancellation = /^\/api\/bookings\/([0-9a-f-]{36})\/cancellation$/.exec(path);
       if (cancellation) {
         if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
