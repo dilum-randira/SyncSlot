@@ -23,6 +23,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Recovery accessibility | Customers can request a reset, correct the affected password field and reach sign-in using the keyboard. | Chromium flow and automated scanning passed. Manual screen-reader pass pending |
 | Keyboard booking management | Customers can sign in, reach history, dismiss or confirm cancellation, and continue after a retry or session expiry. Cancelled bookings keep their references. | Verified in Chromium at 320 px and 390 px, including cancellation results in the accessibility tree |
 | Operator room catalog | Locally authorized operators can add and edit rooms. Role changes apply to existing sessions. Room edits keep linked reservations. | API integration tests and browser flow verified |
+| Operator booking lookup | An authorized operator can check a guest, active or cancelled booking using its exact reference and read its room, time and status. The response excludes customer details. | Verified across worker processes, in Chromium at 320 px, and after HTTPS database recovery |
 | Operator scheduling | Operators can publish, withdraw and reopen upcoming slots. Overlapping published slots and withdrawal of booked inventory are rejected. | API integration tests and browser flow verified |
 | Batch scheduling | Operators can publish across dates. Matching slots retain their IDs, and conflicts roll back the whole batch. | API integration tests and browser flow verified |
 | Database recovery | A verified final backup preserves booking history and the one-active-booking rule after both workers restart on a recovered database. Public writes pause during cutover. | Verified with the recovery CLI and local HTTPS cutover. Release-host rehearsal pending |
@@ -59,6 +60,8 @@ The booking page moves focus to the reservation form when a customer chooses a t
 ## Operator inventory
 
 New accounts receive the customer role. An administrator with local database access grants or revokes the operator role with the CLI. Operator APIs resolve the session and current role for each request, and room mutations check the role in the database write. Room names at the same location are unique under SQLite’s ASCII case comparison. The room ID stays stable when its details change. New rooms start without slots.
+
+The operator lookup uses the original booking reference, including after cancellation and rebooking. It returns current room information and the reservation’s status without changing the booking. Before a database cutover, record the reference for the rehearsal booking. After reopening, use a fresh operator session to look it up and compare the room, time and status.
 
 Operators publish fixed one-hour slots. A SQLite trigger rejects intervals that overlap another published slot in the same room. Adjacent intervals are allowed. An operator can withdraw an upcoming slot while it has no active booking. The booking statement only claims published slots. A booking and a withdrawal therefore compete for the same inventory under SQLite’s write lock. Reopening checks the schedule again, and historical references retain the original slot ID.
 
