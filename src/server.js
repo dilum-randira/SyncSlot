@@ -9,6 +9,7 @@ import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js
 import { isMailAddress } from './mail-message.js';
 import { createMailOutbox } from './mail-outbox.js';
 import { createResendDelivery } from './mail-resend.js';
+import { readReleaseRevision } from './release-revision.js';
 import { batchIntervals, maxBatchDays, slotInterval } from './schedule-dates.js';
 import { isDatabaseBusy, openStore } from './store.js';
 
@@ -71,6 +72,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
   demoData = true,
   deliverAccountMessage,
   deferResetDelivery = false,
+  releaseRevision,
 } = {}) {
   const store = await openStore(databasePath, { demoData });
   const emailVerificationAvailable = Boolean(deliverAccountMessage);
@@ -121,7 +123,10 @@ export async function createApp(databasePath = defaultDatabasePath, {
           // Readiness can fail when the database is unavailable.
         }
         const payload = { status: ready ? 'ready' : 'unavailable' };
-        if (ready && deploymentProbe) payload.databaseIdentity = store.databaseIdentity;
+        if (ready && deploymentProbe) {
+          payload.databaseIdentity = store.databaseIdentity;
+          if (releaseRevision) payload.revision = releaseRevision;
+        }
         return sendJson(response, ready ? 200 : 503, payload);
       }
 
@@ -566,9 +571,10 @@ function sendJson(response, status, content) {
 
 async function startServer() {
   const { host, port, databasePath, secureCookies, demoData, mailOutbox, resend } = readServerConfig();
+  const releaseRevision = await readReleaseRevision();
   const deliverAccountMessage = resend ? createResendDelivery(resend) : mailOutbox && await createMailOutbox(mailOutbox);
   const server = await createApp(databasePath, {
-    secureCookies, demoData, deliverAccountMessage, deferResetDelivery: Boolean(resend),
+    secureCookies, demoData, deliverAccountMessage, deferResetDelivery: Boolean(resend), releaseRevision,
   });
   try {
     const listening = once(server, 'listening');
