@@ -45,6 +45,8 @@ test('the release archive is reproducible and retains the exact Git revision', {
     version: first.version, revision: first.revision, archive: first.archive, sha256: first.sha256,
   });
   assert.equal(await readFile(firstPath + '.sha256', 'utf8'), first.sha256 + '  ' + first.archive + '\n');
+  const { stdout: stamp } = await run('tar', ['-xOzf', firstPath, 'syncslot/release-revision.json']);
+  assert.deepEqual(JSON.parse(stamp), { version: first.version, revision: head.trim() });
 
   const { stdout } = await run('tar', ['-tzf', firstPath]);
   const paths = stdout.trim().split('\n');
@@ -79,12 +81,16 @@ test('the unpacked release passes the HTTPS staging and database cutover checks'
   try {
     const { stdout } = await run(process.execPath, args, {
       cwd: root,
-      env: { ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot },
+      env: {
+        ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot,
+        SYNCSLOT_ACCEPTANCE_REVISION: bundle.revision,
+      },
       timeout: 45_000,
     });
     t.diagnostic(stdout.trim());
     assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
+    assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
   } catch (error) {
     if (error.stdout) t.diagnostic(error.stdout.trim());

@@ -38,11 +38,11 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.deepEqual(report.checks[5], { name: 'shared SQLite database', passed: true });
     const privateProbe = await staging.request('/internal/deployment-ready');
     assert.equal(privateProbe.status, 404);
-    assert.doesNotMatch(JSON.stringify(privateProbe.body), /databaseIdentity/);
+    assert.doesNotMatch(JSON.stringify(privateProbe.body), /databaseIdentity|revision/);
     await assert.rejects(staging.deploymentCheck({ trustCertificate: false }), (error) => {
       assert.equal(error.code, 1);
       const { checks } = JSON.parse(error.stdout);
-      assert.deepEqual(checks.map(({ passed }) => passed), [true, false, false, true, true, true]);
+      assert.deepEqual(checks.slice(0, 6).map(({ passed }) => passed), [true, false, false, true, true, true]);
       assert.equal(checks[1].error, 'DEPTH_ZERO_SELF_SIGNED_CERT');
       return true;
     });

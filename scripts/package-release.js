@@ -26,7 +26,11 @@ try {
 
   const name = 'syncslot-' + version + '-' + revision.slice(0, 12);
   const archive = name + '.tar.gz';
-  const { stdout: tar } = await git(['archive', '--format=tar', '--prefix=syncslot/', revision, '--', ...files], 'buffer');
+  const stamp = JSON.stringify({ version, revision }) + '\n';
+  const { stdout: tar } = await git([
+    'archive', '--format=tar', '--prefix=syncslot/', '--add-virtual-file=syncslot/release-revision.json:' + stamp,
+    revision, '--', ...files,
+  ], 'buffer');
   const compressed = gzipSync(tar, { level: 9 });
   const sha256 = createHash('sha256').update(compressed).digest('hex');
   const metadata = { version, revision, archive, sha256 };

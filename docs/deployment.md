@@ -74,7 +74,9 @@ npm run deploy:check -- https://rooms.example.com
 
 The command prints JSON for the canonical HTTP redirect, the public HTTPS health and readiness routes, and both loopback workers. It fails if the workers are ready but use different SQLite files. Add `--database /var/lib/syncslot/syncslot.sqlite` with the expected path to check that both are using that specific file. Run as the service account if the database directory is restricted. Any failure sets a nonzero exit status.
 
-Use `--http-port` and two `--worker-port` options if your deployment uses other ports. Node.js verifies the HTTPS certificate. For a private staging CA, point `NODE_EXTRA_CA_CERTS` to its PEM file when starting the command. The shipped NGINX configuration blocks the direct loopback identity route; the public health routes report status only. [Node.js CA configuration](https://nodejs.org/download/release/v24.11.0/docs/api/cli.html#node_extra_ca_certsfile)
+From an unpacked release, the command expects both workers to report the archive’s full Git revision. Pass `--revision <full-commit-id>` to verify a specific candidate from the release bundle’s `release.json`, including when running the check from a source checkout. A worker with a different or missing revision fails this check. Run it with `--maintenance` before reopening traffic and without that flag after reopening.
+
+Use `--http-port` and two `--worker-port` options if your deployment uses other ports. Node.js verifies the HTTPS certificate. For a private staging CA, point `NODE_EXTRA_CA_CERTS` to its PEM file when starting the command. The shipped NGINX configuration blocks the direct loopback route that reports database identity and release revision. The public health routes report status only. [Node.js CA configuration](https://nodejs.org/download/release/v24.11.0/docs/api/cli.html#node_extra_ca_certsfile)
 
 Open `http://127.0.0.1:3001/account`, register an account, then run the operator grant command from the same repository in the second terminal. Set `SYNCSLOT_DB` in that terminal to the same path used by the service.
 

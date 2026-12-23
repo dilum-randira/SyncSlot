@@ -1,12 +1,12 @@
 # Build and verify a SyncSlot release
 
-Use a fresh checkout of main, Node.js 24, Git and tar. Start from the repository root.
+Use a fresh checkout of main, Node.js 24, Git with `git archive --add-virtual-file` support, and tar. Start from the repository root.
 
     git switch main
     git pull --ff-only
     npm run release:package -- ../syncslot-release HEAD
 
-The command creates a directory named for the application version and Git revision. It contains a compressed runtime archive, a SHA-256 checksum file and release metadata with the full commit ID. The archive includes the server, browser assets, package manifests, NGINX configuration and runbooks. The command archives committed files and refuses to overwrite an existing bundle. Rebuilding the same revision with the same Git and Node.js toolchain produces the same bytes. [Git archive documentation](https://git-scm.com/docs/git-archive)
+The command creates a directory named for the application version and Git revision. It contains a compressed runtime archive, a SHA-256 checksum file and release metadata with the full commit ID. The archive includes the server, browser assets, package manifests, NGINX configuration, runbooks and a generated `release-revision.json` stamped with the same commit ID. The command archives committed files and refuses to overwrite an existing bundle. Rebuilding the same revision with the same Git and Node.js toolchain produces the same bytes. [Git archive documentation](https://git-scm.com/docs/git-archive)
 
 ## Verify and start the archive
 
@@ -30,7 +30,7 @@ From the Git checkout, install the browser dependencies and run the suites. The 
     npm run test:browser
     npm run test:release
 
-The release suite checks reproducible archive bytes, recorded revision, checksum, and overwrite protection. It unpacks the archive and runs the HTTPS staging and database cutover checks from the extracted application, tools and NGINX files. The suite verifies that 30 concurrent requests for one slot yield one booking and 29 conflicts, including after recovery.
+The release suite checks reproducible archive bytes, both recorded revisions, checksum, and overwrite protection. It unpacks the archive and runs the HTTPS staging and database cutover checks from the extracted application, tools and NGINX files. During maintenance it verifies that the deployment check rejects a mismatched worker revision even when both workers are ready on the same database. It also verifies that 30 concurrent requests for one slot yield one booking and 29 conflicts, including after recovery.
 
 After a push to main, the **Verify SyncSlot** workflow publishes an archive under **Artifacts** once the application, browser and archive acceptance jobs pass. Download it from the workflow run for the revision you plan to deploy. GitHub retains these candidate artifacts for seven days. [GitHub Actions artifacts](https://docs.github.com/en/actions/tutorials/store-and-share-data)
 

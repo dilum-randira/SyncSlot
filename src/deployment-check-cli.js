@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { databaseFileIdentity } from './database-identity.js';
+import { isReleaseRevision, readReleaseRevision } from './release-revision.js';
 
 function validPort(value) {
   const port = Number(value);
@@ -36,15 +37,18 @@ async function maintenanceResponse(response) {
 
 async function probeWorker(port) {
   let identity;
+  let revision = null;
   const url = new URL(`http://127.0.0.1:${port}/internal/deployment-ready`);
   const check = await probe('loopback worker readiness', url, async (response) => {
     const body = await response.json().catch(() => null);
     if (response.status !== 200 || body?.status !== 'ready' || typeof body.databaseIdentity !== 'string'
       || !/^[0-9a-f]{64}$/.test(body.databaseIdentity)) return false;
+    if (body.revision !== undefined && !isReleaseRevision(body.revision)) return false;
     identity = body.databaseIdentity;
+    revision = body.revision ?? null;
     return true;
   });
-  return { check, identity };
+  return { check, identity, revision };
 }
 
 function compareDatabase(identities, path, shared) {
@@ -65,16 +69,21 @@ try {
       'worker-port': { type: 'string', multiple: true, default: ['3001', '3002'] },
       maintenance: { type: 'boolean', default: false },
       database: { type: 'string' },
+      revision: { type: 'string' },
     },
   });
   const origin = URL.parse(positionals[0] ?? '');
   if (positionals.length !== 1 || !origin || origin.protocol !== 'https:' || origin.pathname !== '/'
     || origin.username || origin.password || origin.search || origin.hash) {
-    throw new Error('Use npm run deploy:check -- <https-origin> [--http-port <port>] [--worker-port <port> --worker-port <port>] [--maintenance] [--database <path>].');
+    throw new Error('Use npm run deploy:check -- <https-origin> [--http-port <port>] [--worker-port <port> --worker-port <port>] [--maintenance] [--database <path>] [--revision <git-sha>].');
   }
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     throw new Error('Enable TLS certificate verification before running the deployment check.');
   }
+  if (values.revision !== undefined && !isReleaseRevision(values.revision)) {
+    throw new Error('Use a full Git commit SHA with --revision.');
+  }
+  const requestedRevision = values.revision ?? await readReleaseRevision();
 
   const readiness = new URL('/readyz', origin);
   const http = new URL(readiness);
@@ -103,6 +112,15 @@ try {
   const shared = Boolean(identities[0]) && identities[0] === identities[1];
   const checks = [...proxy, ...workers.map(({ check }) => check), { name: 'shared SQLite database', passed: shared }];
   if (values.database !== undefined) checks.push(compareDatabase(identities, values.database, shared));
+  const expectedRevision = requestedRevision ?? workers.find(({ revision }) => revision !== null)?.revision;
+  if (expectedRevision) {
+    checks.push({
+      name: 'worker release revision',
+      expected: expectedRevision,
+      observed: Object.fromEntries(workers.map(({ check, revision }) => [check.url, revision])),
+      passed: workers.every(({ revision }) => revision === expectedRevision),
+    });
+  }
   console.log(JSON.stringify({ origin: origin.origin, maintenance: values.maintenance, checks }, null, 2));
   if (checks.some(({ passed }) => !passed)) process.exitCode = 1;
 } catch (error) {
