@@ -81,12 +81,16 @@ test('the unpacked release passes the HTTPS staging and database cutover checks'
   try {
     const { stdout } = await run(process.execPath, args, {
       cwd: root,
-      env: { ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot },
+      env: {
+        ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot,
+        SYNCSLOT_ACCEPTANCE_REVISION: bundle.revision,
+      },
       timeout: 45_000,
     });
     t.diagnostic(stdout.trim());
     assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
+    assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
   } catch (error) {
     if (error.stdout) t.diagnostic(error.stdout.trim());

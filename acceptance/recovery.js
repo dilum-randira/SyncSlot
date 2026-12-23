@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ const run = promisify(execFile);
 const operatorCli = join(stagingRoot, 'src/operator-cli.js');
 const databaseCli = join(stagingRoot, 'src/database-cli.js');
 const bookings = '/api/bookings';
+const releaseRevision = process.env.SYNCSLOT_ACCEPTANCE_REVISION;
 
 test('a database cutover behind HTTPS retains the final receipts and invalidates old account links', { timeout: 25_000 }, async (t) => {
   const staging = await startStaging(t);
@@ -67,7 +68,7 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   await assert.rejects(staging.deploymentCheck({ maintenance: true }), (error) => {
     assert.equal(error.code, 1);
     const { checks } = JSON.parse(error.stdout);
-    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, false, false, false]);
+    assert.deepEqual(checks.slice(0, 6).map(({ passed }) => passed), [true, true, true, false, false, false]);
     return true;
   });
   await db('backup', final);
@@ -80,27 +81,55 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   await assert.rejects(staging.deploymentCheck({ maintenance: true, database: recovered }), (error) => {
     assert.equal(error.code, 1);
     const { checks } = JSON.parse(error.stdout);
-    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, true, true, false, false]);
+    assert.deepEqual(checks.slice(0, 7).map(({ passed }) => passed), [true, true, true, true, true, false, false]);
     return true;
   });
   t.diagnostic('The maintenance check rejected two ready workers using different SQLite files.');
   await staging.stopBackends();
 
+  if (releaseRevision) {
+    const alternateRoot = join(directory, 'alternate-release');
+    await cp(stagingRoot, alternateRoot, { recursive: true });
+    const otherRevision = (releaseRevision.startsWith('a') ? 'b' : 'a') + releaseRevision.slice(1);
+    const stampPath = join(alternateRoot, 'release-revision.json');
+    const stamp = JSON.parse(await readFile(stampPath, 'utf8'));
+    await writeFile(stampPath, JSON.stringify({ ...stamp, revision: otherRevision }) + '\n');
+    await staging.startRecoveredBackends(recovered, recovered, { secondRoot: alternateRoot });
+    await assert.rejects(staging.deploymentCheck({ maintenance: true, database: recovered }), (error) => {
+      assert.equal(error.code, 1);
+      const { checks } = JSON.parse(error.stdout);
+      assert.ok(checks.slice(0, 7).every(({ passed }) => passed));
+      const revision = checks.find(({ name }) => name === 'worker release revision');
+      assert.equal(revision.passed, false);
+      assert.equal(revision.expected, releaseRevision);
+      assert.deepEqual(Object.values(revision.observed), [releaseRevision, otherRevision]);
+      return true;
+    });
+    t.diagnostic('The maintenance check rejected a mismatched worker release revision.');
+    await staging.stopBackends();
+  }
+
   await staging.startRecoveredBackends(recovered);
   const workers = await staging.backendReadiness();
   assert.deepEqual(workers.map(({ body }) => body), [{ status: 'ready' }, { status: 'ready' }]);
   assert.equal((await staging.request('/readyz')).status, 503);
-  const gated = await staging.deploymentCheck({ maintenance: true, database: recovered });
+  const gated = await staging.deploymentCheck({ maintenance: true, database: recovered, revision: releaseRevision });
   assert.deepEqual(gated.checks.slice(0, 5).map(({ status, passed }) => [status, passed]),
     [[308, true], [503, true], [503, true], [200, true], [200, true]]);
-  assert.deepEqual(gated.checks.slice(5), [
+  assert.deepEqual(gated.checks.slice(5, 7), [
     { name: 'shared SQLite database', passed: true },
     { name: 'expected SQLite database', passed: true },
   ]);
+  if (releaseRevision) {
+    const revision = gated.checks.find(({ name }) => name === 'worker release revision');
+    assert.equal(revision.expected, releaseRevision);
+    assert.equal(revision.passed, true);
+    assert.deepEqual(Object.values(revision.observed), [releaseRevision, releaseRevision]);
+  }
   await assert.rejects(staging.deploymentCheck({ maintenance: true, database: staging.databasePath }), (error) => {
     assert.equal(error.code, 1);
     const { checks } = JSON.parse(error.stdout);
-    assert.deepEqual(checks.map(({ passed }) => passed), [true, true, true, true, true, true, false]);
+    assert.deepEqual(checks.slice(0, 7).map(({ passed }) => passed), [true, true, true, true, true, true, false]);
     return true;
   });
   await staging.setMaintenance(false);
