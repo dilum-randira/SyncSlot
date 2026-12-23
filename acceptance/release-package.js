@@ -45,6 +45,8 @@ test('the release archive is reproducible and retains the exact Git revision', {
     version: first.version, revision: first.revision, archive: first.archive, sha256: first.sha256,
   });
   assert.equal(await readFile(firstPath + '.sha256', 'utf8'), first.sha256 + '  ' + first.archive + '\n');
+  const { stdout: stamp } = await run('tar', ['-xOzf', firstPath, 'syncslot/release-revision.json']);
+  assert.deepEqual(JSON.parse(stamp), { version: first.version, revision: head.trim() });
 
   const { stdout } = await run('tar', ['-tzf', firstPath]);
   const paths = stdout.trim().split('\n');
