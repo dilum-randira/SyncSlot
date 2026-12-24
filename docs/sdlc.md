@@ -29,6 +29,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Database recovery | A verified final backup preserves booking history and the one-active-booking rule after both workers restart on a recovered database. Public writes pause during cutover. | Verified with the recovery CLI and local HTTPS cutover. Release-host rehearsal pending |
 | Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
 | Release-host startup and readiness | A read-only check confirms trusted HTTPS, the canonical redirect, and both workers’ readiness on the intended SQLite file and release revision before and after opening public traffic. | systemd unit syntax checked. Unpacked HTTPS acceptance rejects different files and mixed revisions even when both workers are ready. Service startup on the release host awaits authorized host access |
+| Release switch and rollback | While HTTPS is in maintenance, both workers can switch between two packaged revisions on the intended SQLite file. Bookings and receipt replays survive upgrading and rolling back to a schema-compatible release. | Verified on disposable local infrastructure using both archives. Live service rehearsal awaits authorized host access |
 | Delivery | A fresh checkout builds a checksum-verified archive tied to a Git revision. The unpacked application passes the HTTPS booking race and database cutover. | Verified locally. CI publishes candidates from main after acceptance |
 
 ## Milestones
@@ -76,6 +77,8 @@ The [deployment guide](deployment.md) documents the single-host startup configur
 The sample systemd unit runs one worker per port and shares an environment file and a dedicated state directory. Run the host check while maintenance is active after starting both recovered workers, then run it again after reopening. Each direct loopback worker reports a fingerprint of the canonical file name, device and inode captured at startup. The CLI checks agreement and can check against the intended path. NGINX blocks that loopback-only route. The rehearsal also verifies expected booking references and concurrency on disposable inventory. [Deployment guide](deployment.md#run-two-workers-with-systemd) · [SQLite file naming and journal behavior](https://sqlite.org/howtocorrupt.html#multiple_links_to_the_same_file)
 
 Each packaged worker reads its release revision once at startup. The deployment check compares both reported revisions to the verified archive’s revision or an explicitly supplied commit ID. The HTTPS rehearsal includes one worker reporting a different release revision while both use the intended database and public requests stay in maintenance. [Release build and acceptance](release.md)
+
+The code switch rehearsal selects two real unpacked releases through the same `current` symlink used by the deployment. It verifies the expected revision and database while maintenance is active, then confirms an original booking on the candidate. The rollback keeps the same compatible database and verifies the reference for a booking created on the candidate. [Release switch and rollback](deployment.md#switch-or-roll-back-a-release)
 
 ## Account recovery
 

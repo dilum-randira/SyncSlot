@@ -22,6 +22,14 @@ async function packageRevision(output, ref = 'HEAD') {
   return JSON.parse(stdout);
 }
 
+async function extractRelease(bundle, output) {
+  const archive = join(bundle.directory, bundle.archive);
+  assert.equal(sha256(await readFile(archive)), bundle.sha256);
+  await mkdir(output);
+  await run('tar', ['-xzf', archive, '-C', output]);
+  return join(output, 'syncslot');
+}
+
 function sha256(content) {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -67,23 +75,26 @@ test('the release archive is reproducible and retains the exact Git revision', {
   assert.deepEqual(await readdir(invalidOutput), []);
 });
 
-test('the unpacked release passes the HTTPS staging and database cutover checks', { timeout: 55_000 }, async (t) => {
+test('the unpacked release passes HTTPS, database cutover and release switching checks', { timeout: 60_000 }, async (t) => {
   const directory = await temporaryDirectory(t);
-  const bundle = await packageRevision(join(directory, 'bundle'));
-  const unpacked = join(directory, 'unpacked');
-  await mkdir(unpacked);
-  const archive = join(bundle.directory, bundle.archive);
-  assert.equal(sha256(await readFile(archive)), bundle.sha256);
-  await run('tar', ['-xzf', archive, '-C', unpacked]);
+  const [bundle, baseline] = await Promise.all([
+    packageRevision(join(directory, 'bundle')),
+    packageRevision(join(directory, 'baseline-bundle'), process.env.SYNCSLOT_RELEASE_BASELINE || 'HEAD^'),
+  ]);
+  assert.notEqual(bundle.revision, baseline.revision, 'The upgrade rehearsal requires two distinct releases');
+  const [appRoot, baselineRoot] = await Promise.all([
+    extractRelease(bundle, join(directory, 'unpacked')),
+    extractRelease(baseline, join(directory, 'baseline')),
+  ]);
 
-  const appRoot = join(unpacked, 'syncslot');
-  const args = ['--test', 'acceptance/https-staging.js', 'acceptance/recovery.js'];
+  const args = ['--test', 'acceptance/https-staging.js', 'acceptance/recovery.js', 'acceptance/release-switch.js'];
   try {
     const { stdout } = await run(process.execPath, args, {
       cwd: root,
       env: {
         ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot,
         SYNCSLOT_ACCEPTANCE_REVISION: bundle.revision,
+        SYNCSLOT_ACCEPTANCE_BASELINE_ROOT: baselineRoot, SYNCSLOT_ACCEPTANCE_BASELINE_REVISION: baseline.revision,
       },
       timeout: 45_000,
     });
@@ -92,6 +103,8 @@ test('the unpacked release passes the HTTPS staging and database cutover checks'
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
     assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
+    assert.match(stdout, /The candidate retained the original booking reference after switching both workers/);
+    assert.match(stdout, /The previous release retained a booking accepted by the candidate after rollback/);
   } catch (error) {
     if (error.stdout) t.diagnostic(error.stdout.trim());
     throw error;
