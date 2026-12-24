@@ -15,7 +15,7 @@ const run = promisify(execFile);
 const loopback = '127.0.0.1';
 export const stagingRoot = resolve(process.env.SYNCSLOT_ACCEPTANCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url)));
 
-export async function startStaging(t) {
+export async function startStaging(t, { workerRoot = stagingRoot } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-staging-'));
   const processes = [];
   t.after(async () => {
@@ -50,7 +50,7 @@ export async function startStaging(t) {
     return process;
   }
 
-  async function startBackend(path, port = 0, root = stagingRoot) {
+  async function startBackend(path, port = 0, root = workerRoot) {
     const app = start(process.execPath, [join(root, 'src/server.js')], {
       cwd: root,
       env: {
@@ -88,7 +88,7 @@ export async function startStaging(t) {
     backends = [];
   }
 
-  async function startRecoveredBackends(path, secondPath = path, { secondRoot = stagingRoot } = {}) {
+  async function startRecoveredBackends(path, secondPath = path, { secondRoot = workerRoot } = {}) {
     if (backends.length) throw new Error('Stop both workers before starting the recovered database.');
     backends = await Promise.all([
       startBackend(path, ports[0]),
