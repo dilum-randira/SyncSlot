@@ -32,6 +32,8 @@ From the Git checkout, install the browser dependencies and run the suites. The 
 
 The release suite checks reproducible archive bytes, both recorded revisions, checksum, and overwrite protection. It unpacks the archive and runs the HTTPS staging and database cutover checks from the extracted application, tools and NGINX files. During maintenance it verifies that the deployment check rejects a mismatched worker revision even when both workers are ready on the same database. It also verifies that 30 concurrent requests for one slot yield one booking and 29 conflicts, including after recovery.
 
+The suite packages a second Git revision and starts both workers on it. It then switches to the candidate and back while NGINX holds traffic in maintenance for each restart. The earlier release must retain a booking accepted by the candidate on the same database. The baseline defaults to the first parent of the tested commit. On a feature branch, set `SYNCSLOT_RELEASE_BASELINE=origin/main` to rehearse against the preceding release explicitly. The checkout must include that revision and the baseline must support worker revision reporting. [Release switch and rollback](deployment.md#switch-or-roll-back-a-release)
+
 After a push to main, the **Verify SyncSlot** workflow publishes an archive under **Artifacts** once the application, browser and archive acceptance jobs pass. Download it from the workflow run for the revision you plan to deploy. GitHub retains these candidate artifacts for seven days. [GitHub Actions artifacts](https://docs.github.com/en/actions/tutorials/store-and-share-data)
 
 Before the February release, record live inbox delivery, release-host rehearsal and manual screen-reader results alongside the CI evidence. [SDLC plan](sdlc.md)

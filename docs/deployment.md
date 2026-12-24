@@ -55,6 +55,17 @@ Use your real HTTPS origin and configure delivery credentials before public regi
 
 Stop both instances before changing the active database or upgrading a release. Use `journalctl -u syncslot@3001 -u syncslot@3002` to inspect startup and shutdown. [systemd service settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [systemd execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 
+## Switch or roll back a release
+
+Keep each verified release in its own root-owned directory under `/opt/syncslot/releases`. Name the directory with the full commit ID, so it contains `src/server.js` and `release-revision.json` directly. Keep the previous verified directory for the rehearsal. [Verify a release archive](release.md#verify-and-start-the-archive)
+
+1. Enable the NGINX maintenance marker. Confirm the HTTPS entry point returns HTTP 503, then stop both systemd instances and take a verified backup of the live SQLite database. [Database backup and maintenance](database-recovery.md)
+2. From the source checkout or a verified runtime directory that includes the selector, run `sudo npm run deploy:select -- /opt/syncslot "$revision"` with the full intended commit ID. The selector checks the installed revision and switches the `current` symlink atomically. Record the previous release from the command’s JSON output.
+3. Start both instances with the same database path. Run `npm run deploy:check -- "$origin" --maintenance --database "$database" --revision "$revision"` from the verified release directory. Remove the marker after it passes and repeat the check without `--maintenance`.
+4. Sign in, verify the original rehearsal receipt, and confirm a booking on disposable inventory. For a code rollback, repeat the maintenance and worker checks with the previous compatible revision and the same database. Confirm that the booking made on the candidate is still present.
+
+The tested rollback uses two releases with a compatible SQLite schema. If an earlier release cannot open the current schema, keep maintenance active and use the recovery procedure. Reconcile new writes before switching to an older snapshot. [Database recovery](database-recovery.md#switch-both-workers-to-a-recovered-copy)
+
 ## Verify the running service
 
 From a second terminal, check the liveness and readiness routes:
