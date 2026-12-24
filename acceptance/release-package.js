@@ -104,6 +104,7 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
     assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The candidate retained the original booking reference after switching both workers/);
+    assert.match(stdout, /The previous release retained a booking accepted by the candidate after rollback/);
   } catch (error) {
     if (error.stdout) t.diagnostic(error.stdout.trim());
     throw error;

@@ -56,21 +56,26 @@ test('both workers can switch between real packaged revisions under HTTPS mainte
     method: 'POST', headers, body: { name: 'Release rehearsal room', location: 'Test floor', capacity: 4 },
   });
   assert.equal(room.status, 201);
-  const startsAt = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 2 * 86_400_000).toISOString();
-  const slot = await staging.request('/api/operator/rooms/' + room.body.room.id + '/slots', {
-    method: 'POST', headers, body: { startsAt },
-  });
-  assert.equal(slot.status, 201);
-  const key = randomUUID();
-  const book = () => staging.request(bookings, {
+  const schedule = '/api/operator/rooms/' + room.body.room.id + '/slots';
+  const firstHour = Math.ceil(Date.now() / 3_600_000) * 3_600_000 + 2 * 86_400_000;
+  const slots = [];
+  for (const hour of [0, 1]) {
+    const startsAt = new Date(firstHour + hour * 3_600_000).toISOString();
+    const slot = await staging.request(schedule, { method: 'POST', headers, body: { startsAt } });
+    assert.equal(slot.status, 201);
+    slots.push(slot.body.slot.id);
+  }
+  const [firstSlot, secondSlot] = slots;
+  const firstKey = randomUUID();
+  const book = (slotId, key) => staging.request(bookings, {
     method: 'POST', headers: { ...headers, 'Idempotency-Key': key },
-    body: { slotId: slot.body.slot.id, name: credentials.name },
+    body: { slotId, name: credentials.name },
   });
-  const first = await book();
+  const first = await book(firstSlot, firstKey);
   assert.equal(first.status, 201);
 
   await staging.setMaintenance(true);
-  assert.equal((await book()).status, 503);
+  assert.equal((await book(firstSlot, firstKey)).status, 503);
   await staging.stopBackends();
   assert.equal(await select(revision), 'releases/' + baseline);
   await staging.startRecoveredBackends(staging.databasePath);
@@ -78,9 +83,33 @@ test('both workers can switch between real packaged revisions under HTTPS mainte
   await staging.setMaintenance(false);
   await verifyWorkers(revision, false);
 
-  const replay = await book();
+  const replay = await book(firstSlot, firstKey);
   assert.equal(replay.status, 200);
   assert.equal(replay.headers['idempotency-replayed'], 'true');
   assert.deepEqual(replay.body, first.body);
   t.diagnostic('The candidate retained the original booking reference after switching both workers.');
+
+  const secondKey = randomUUID();
+  const second = await book(secondSlot, secondKey);
+  assert.equal(second.status, 201);
+  await staging.setMaintenance(true);
+  assert.equal((await book(secondSlot, secondKey)).status, 503);
+  await staging.stopBackends();
+  assert.equal(await select(baseline), 'releases/' + revision);
+  await staging.startRecoveredBackends(staging.databasePath);
+  await verifyWorkers(baseline, true);
+  await staging.setMaintenance(false);
+  await verifyWorkers(baseline, false);
+
+  const rolledBack = await book(secondSlot, secondKey);
+  assert.equal(rolledBack.status, 200);
+  assert.equal(rolledBack.headers['idempotency-replayed'], 'true');
+  assert.deepEqual(rolledBack.body, second.body);
+  const competing = await book(secondSlot, randomUUID());
+  assert.equal(competing.status, 409);
+  assert.equal(competing.body.error, 'slot_taken');
+  const history = await staging.request(bookings, { headers });
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.body.bookings.map(({ id }) => id).sort(), [first.body.id, second.body.id].sort());
+  t.diagnostic('The previous release retained a booking accepted by the candidate after rollback.');
 });
