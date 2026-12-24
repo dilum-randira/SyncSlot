@@ -51,7 +51,7 @@ export async function startStaging(t, { workerRoot = stagingRoot } = {}) {
   }
 
   async function startBackend(path, port = 0, root = workerRoot) {
-    const app = start(process.execPath, [join(root, 'src/server.js')], {
+    const app = start(process.execPath, ['src/server.js'], {
       cwd: root,
       env: {
         ...process.env, HOST: loopback, PORT: String(port), SYNCSLOT_DB: path, SYNCSLOT_DEMO_DATA: '0',
