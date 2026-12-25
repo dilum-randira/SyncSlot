@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { releaseArchiveName, runBundleTar, verifyReleaseBundle } from '../src/release-bundle.js';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -23,10 +24,9 @@ async function packageRevision(output, ref = 'HEAD') {
 }
 
 async function extractRelease(bundle, output) {
-  const archive = join(bundle.directory, bundle.archive);
-  assert.equal(sha256(await readFile(archive)), bundle.sha256);
+  const { bytes } = await verifyReleaseBundle(bundle.directory, bundle.revision);
   await mkdir(output);
-  await run('tar', ['-xzf', archive, '-C', output]);
+  runBundleTar(bytes, ['-xzf', '-', '-C', output]);
   return join(output, 'syncslot');
 }
 
@@ -53,6 +53,10 @@ test('the release archive is reproducible and retains the exact Git revision', {
     version: first.version, revision: first.revision, archive: first.archive, sha256: first.sha256,
   });
   assert.equal(await readFile(firstPath + '.sha256', 'utf8'), first.sha256 + '  ' + first.archive + '\n');
+  const { stdout: verified } = await run(process.execPath, [
+    'src/release-verify-cli.js', first.directory, first.revision,
+  ], { cwd: root });
+  assert.deepEqual(JSON.parse(verified), { version: first.version, revision: first.revision, archive: first.archive, sha256: first.sha256 });
   const { stdout: stamp } = await run('tar', ['-xOzf', firstPath, 'syncslot/release-revision.json']);
   assert.deepEqual(JSON.parse(stamp), { version: first.version, revision: head.trim() });
 
@@ -75,6 +79,30 @@ test('the release archive is reproducible and retains the exact Git revision', {
   assert.deepEqual(await readdir(invalidOutput), []);
 });
 
+test('a bundle with a matching checksum cannot install a different embedded revision', { timeout: 15_000 }, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const source = join(directory, 'source');
+  const deployment = join(directory, 'deployment');
+  await mkdir(join(source, 'syncslot'), { recursive: true });
+  await mkdir(deployment);
+  const version = '0.1.0';
+  const revision = 'a'.repeat(40);
+  const archive = releaseArchiveName(version, revision);
+  await writeFile(join(source, 'syncslot/release-revision.json'), JSON.stringify({ version, revision: 'b'.repeat(40) }));
+  await run('tar', ['-czf', join(directory, archive), '-C', source, 'syncslot']);
+  const checksum = sha256(await readFile(join(directory, archive)));
+  await writeFile(join(directory, 'release.json'), JSON.stringify({ version, revision, archive, sha256: checksum }));
+  await writeFile(join(directory, archive + '.sha256'), checksum + '  ' + archive + '\n');
+
+  for (const args of [
+    ['src/release-verify-cli.js', directory, revision],
+    ['src/deployment-install-cli.js', directory, deployment, revision],
+  ]) {
+    await assert.rejects(run(process.execPath, args, { cwd: root }), /archived release revision or version does not match/);
+  }
+  assert.deepEqual(await readdir(deployment), []);
+});
+
 test('the unpacked release passes HTTPS, database cutover and release switching checks', { timeout: 60_000 }, async (t) => {
   const directory = await temporaryDirectory(t);
   const [bundle, baseline] = await Promise.all([
@@ -82,10 +110,7 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
     packageRevision(join(directory, 'baseline-bundle'), process.env.SYNCSLOT_RELEASE_BASELINE || 'HEAD^'),
   ]);
   assert.notEqual(bundle.revision, baseline.revision, 'The upgrade rehearsal requires two distinct releases');
-  const [appRoot, baselineRoot] = await Promise.all([
-    extractRelease(bundle, join(directory, 'unpacked')),
-    extractRelease(baseline, join(directory, 'baseline')),
-  ]);
+  const appRoot = await extractRelease(bundle, join(directory, 'unpacked'));
 
   const args = ['--test', 'acceptance/https-staging.js', 'acceptance/recovery.js', 'acceptance/release-switch.js'];
   try {
@@ -94,7 +119,8 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
       env: {
         ...process.env, NODE_TEST_CONTEXT: undefined, SYNCSLOT_ACCEPTANCE_ROOT: appRoot,
         SYNCSLOT_ACCEPTANCE_REVISION: bundle.revision,
-        SYNCSLOT_ACCEPTANCE_BASELINE_ROOT: baselineRoot, SYNCSLOT_ACCEPTANCE_BASELINE_REVISION: baseline.revision,
+        SYNCSLOT_ACCEPTANCE_BUNDLE: bundle.directory,
+        SYNCSLOT_ACCEPTANCE_BASELINE_BUNDLE: baseline.directory, SYNCSLOT_ACCEPTANCE_BASELINE_REVISION: baseline.revision,
       },
       timeout: 45_000,
     });
