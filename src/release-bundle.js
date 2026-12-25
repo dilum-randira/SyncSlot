@@ -37,3 +37,26 @@ export async function readReleaseBundle(directory, expectedRevision) {
 
   return { metadata: { version, revision, archive, sha256 }, bytes };
 }
+import { spawnSync } from 'node:child_process';
+
+export function runBundleTar(bytes, args) {
+  const result = spawnSync('tar', args, { input: bytes, encoding: 'utf8', timeout: 15_000 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('Could not read the release archive. ' + result.stderr.trim());
+  return result.stdout;
+}
+
+export async function verifyReleaseBundle(directory, expectedRevision) {
+  const bundle = await readReleaseBundle(directory, expectedRevision);
+  const contents = runBundleTar(bundle.bytes, ['-xOzf', '-', 'syncslot/release-revision.json']);
+  let stamp;
+  try {
+    stamp = JSON.parse(contents);
+  } catch {
+    throw new Error('Invalid release-revision.json in the release archive.');
+  }
+  if (stamp?.version !== bundle.metadata.version || stamp.revision !== bundle.metadata.revision) {
+    throw new Error('The archived release revision or version does not match release.json.');
+  }
+  return bundle;
+}
