@@ -17,7 +17,8 @@
     "test:release": "node --test acceptance/release-package.js",
     "test:browser": "node --test --test-concurrency=1 acceptance/booking-browser.js acceptance/account-browser.js acceptance/operator-browser.js acceptance/recovery-browser.js acceptance/accessibility-browser.js",
     "deploy:check": "node src/deployment-check-cli.js",
-    "deploy:select": "node src/deployment-select-cli.js"
+    "deploy:select": "node src/deployment-select-cli.js",
+    "deploy:install": "node src/deployment-install-cli.js"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
