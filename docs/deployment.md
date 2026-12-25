@@ -57,7 +57,13 @@ Stop both instances before changing the active database or upgrading a release. 
 
 ## Switch or roll back a release
 
-Keep each verified release in its own root-owned directory under `/opt/syncslot/releases`. Name the directory with the full commit ID, so it contains `src/server.js` and `release-revision.json` directly. Keep the previous verified directory for the rehearsal. [Verify a release archive](release.md#verify-and-start-the-archive)
+From a trusted SyncSlot checkout on the Linux host, install the candidate bundle with GNU tar available. Set `bundle` to the directory containing the candidate metadata and archive, and `revision` to the full commit ID from the workflow run.
+
+```sh
+sudo npm run deploy:install -- "$bundle" /opt/syncslot "$revision"
+```
+
+The installer verifies the bundle, extracts it into a temporary directory, and publishes `/opt/syncslot/releases/<revision>` only after extraction succeeds. The active `current` link changes when you select a release. Keep the previous verified directory for rollback and ensure the SyncSlot service account can read both releases. [Verify a release archive](release.md#verify-and-start-the-archive)
 
 1. Enable the NGINX maintenance marker. Confirm the HTTPS entry point returns HTTP 503, then stop both systemd instances and take a verified backup of the live SQLite database. [Database backup and maintenance](database-recovery.md)
 2. From the source checkout or a verified runtime directory that includes the selector, run `sudo npm run deploy:select -- /opt/syncslot "$revision"` with the full intended commit ID. The selector checks the installed revision and switches the `current` symlink atomically. Record the previous release from the command’s JSON output.
