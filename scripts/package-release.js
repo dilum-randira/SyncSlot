@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { isReleaseVersion, releaseArchiveName } from '../src/release-bundle.js';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -20,12 +21,12 @@ try {
   const revision = (await git(['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])).stdout.trim();
   const manifest = JSON.parse((await git(['show', revision + ':package.json'])).stdout);
   const { version } = manifest;
-  if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)) {
+  if (!isReleaseVersion(version)) {
     throw new Error('The selected revision has an invalid release version.');
   }
 
-  const name = 'syncslot-' + version + '-' + revision.slice(0, 12);
-  const archive = name + '.tar.gz';
+  const archive = releaseArchiveName(version, revision);
+  const name = archive.slice(0, -'.tar.gz'.length);
   const stamp = JSON.stringify({ version, revision }) + '\n';
   const { stdout: tar } = await git([
     'archive', '--format=tar', '--prefix=syncslot/', '--add-virtual-file=syncslot/release-revision.json:' + stamp,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,19 +12,28 @@ import { stagingRoot, startStaging } from './staging-fixture.js';
 const run = promisify(execFile);
 const revision = process.env.SYNCSLOT_ACCEPTANCE_REVISION;
 const baseline = process.env.SYNCSLOT_ACCEPTANCE_BASELINE_REVISION;
-const baselineRoot = process.env.SYNCSLOT_ACCEPTANCE_BASELINE_ROOT;
+const candidateBundle = process.env.SYNCSLOT_ACCEPTANCE_BUNDLE;
+const baselineBundle = process.env.SYNCSLOT_ACCEPTANCE_BASELINE_BUNDLE;
 const bookings = '/api/bookings';
 
 test('both workers can switch between real packaged revisions under HTTPS maintenance', { timeout: 25_000 }, async (t) => {
-  assert.ok(revision && baseline && baselineRoot, 'Run this rehearsal through npm run test:release.');
+  assert.ok(revision && baseline && candidateBundle && baselineBundle, 'Run this rehearsal through npm run test:release.');
   const deployment = await mkdtemp(join(tmpdir(), 'syncslot-release-switch-'));
   t.after(() => rm(deployment, { recursive: true, force: true }));
-  const releases = join(deployment, 'releases');
-  await mkdir(releases);
-  await Promise.all([
-    cp(stagingRoot, join(releases, revision), { recursive: true }),
-    cp(baselineRoot, join(releases, baseline), { recursive: true }),
-  ]);
+  const install = async (bundle, target) => {
+    const { stdout } = await run(process.execPath, [
+      join(stagingRoot, 'src/deployment-install-cli.js'), bundle, deployment, target,
+    ], { cwd: stagingRoot });
+    return JSON.parse(stdout).directory;
+  };
+  assert.equal(await install(baselineBundle, baseline), join(deployment, 'releases', baseline));
+  const competingInstalls = await Promise.allSettled([install(candidateBundle, revision), install(candidateBundle, revision)]);
+  assert.equal(competingInstalls.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(competingInstalls.find(({ status }) => status === 'fulfilled').value, join(deployment, 'releases', revision));
+  assert.match(competingInstalls.find(({ status }) => status === 'rejected').reason.message,
+    /already exists|EEXIST|ENOTEMPTY/);
+  assert.deepEqual((await readdir(join(deployment, 'releases'))).sort(), [baseline, revision].sort());
+  assert.deepEqual(await readdir(deployment), ['releases']);
 
   async function select(target) {
     const { stdout } = await run(process.execPath, [

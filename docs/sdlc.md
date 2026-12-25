@@ -30,6 +30,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Deployment checks | Operator-managed deployments start without sample inventory. Liveness, readiness and graceful shutdown are verified in a fresh setup. | Automated process and HTTP coverage |
 | Release-host startup and readiness | A read-only check confirms trusted HTTPS, the canonical redirect, and both workers’ readiness on the intended SQLite file and release revision before and after opening public traffic. | systemd unit syntax checked. Unpacked HTTPS acceptance rejects different files and mixed revisions even when both workers are ready. Service startup on the release host awaits authorized host access |
 | Release switch and rollback | While HTTPS is in maintenance, both workers can switch between two packaged revisions on the intended SQLite file. Bookings and receipt replays survive upgrading and rolling back to a schema-compatible release. | Verified on disposable local infrastructure using both archives. Live service rehearsal awaits authorized host access |
+| Release installation | Verify the expected Git revision, the manifest, the checksums and the revision inside the archive before staging a release. Concurrent installs publish a single complete directory. | Verified through the two-archive HTTPS release rehearsal. Release-host installation awaits authorized access |
 | Delivery | A fresh checkout builds a checksum-verified archive tied to a Git revision. The unpacked application passes the HTTPS booking race and database cutover. | Verified locally. CI publishes candidates from main after acceptance |
 
 ## Milestones
@@ -93,6 +94,8 @@ Local testing uses the file outbox. Production delivery uses Resend and requires
 ## Release packaging
 
 The runtime archive includes the app, proxy configuration and runbooks. The release suite tests the unpacked files and records the exact commit and SHA-256 digest. CI publishes candidates when the application, browser and archive checks pass. Release-host rehearsal, live mail and manual screen-reader checks remain open. [Release build and acceptance](release.md)
+
+The installer stages each verified archive under its revision and publishes it after extraction. The HTTPS rehearsal installs both the baseline and candidate using this command before exercising release selection and rollback. The release upload job verifies the expected revision before publishing the candidate bundle. [Deployment guide](deployment.md#switch-or-roll-back-a-release)
 
 ## Increment workflow
 
