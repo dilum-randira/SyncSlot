@@ -14,16 +14,19 @@ const customerName = document.querySelector('#customer-name');
 const nameError = document.querySelector('#name-error');
 const bookingMessage = document.querySelector('#booking-message');
 const bookingAnnouncement = document.querySelector('#booking-announcement');
+const retryPanel = document.querySelector('#booking-retry');
 const retryBooking = document.querySelector('#retry-booking');
+const forgetRetry = document.querySelector('#forget-retry');
 const bookingId = document.querySelector('#booking-id');
 const receipt = document.querySelector('#receipt');
+const attemptStorageKey = 'syncslot.pending-booking';
 
 let rooms = [];
 let inventory = [];
 let selectedDate;
 let selectedSlot;
 let bookingPending = false;
-let unconfirmedAttempt;
+let unconfirmedAttempt = readSavedAttempt();
 let calendar;
 
 roomFilter.addEventListener('change', renderSchedule);
@@ -42,6 +45,17 @@ changeTime.addEventListener('click', () => {
 retryBooking.addEventListener('click', () => {
   if (unconfirmedAttempt) sendAttempt(unconfirmedAttempt);
 });
+forgetRetry.addEventListener('click', () => {
+  if (bookingPending || !unconfirmedAttempt) return;
+  clearAttempt();
+  setSelection(undefined);
+  showMessage('Saved retry cleared. Check My bookings if you were signed in.');
+  bookingMessage.focus();
+});
+if (unconfirmedAttempt) {
+  const { roomName, slotLabel } = unconfirmedAttempt;
+  showRetry(unconfirmedAttempt, `You have a saved booking attempt for ${roomName} on ${slotLabel}. Retry to get the result.`);
+}
 await loadAvailability();
 
 async function loadAvailability() {
@@ -182,7 +196,9 @@ function setSelection(slot) {
   if (slot && room) {
     selection.replaceChildren(element('strong', '', room.name), element('span', '', formatSlot(slot)));
   } else {
-    selection.textContent = 'Select an available time to continue.';
+    selection.textContent = unconfirmedAttempt
+      ? 'Resolve the saved booking attempt to select another time.'
+      : 'Select an available time to continue.';
   }
 
   updateBookingControls();
@@ -240,6 +256,7 @@ async function sendAttempt(attempt) {
       }
       attempt = { ...attempt, owner: identity.owner };
     }
+    storeAttempt(attempt);
     const response = await fetch('/api/bookings/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
@@ -263,19 +280,19 @@ async function sendAttempt(attempt) {
     }
     if (data.error === 'not_found') throw new Error('The booking submission endpoint is temporarily unavailable.');
 
-    unconfirmedAttempt = undefined;
+    const shouldRestoreFocus = stillFocused();
+    clearAttempt();
 
     if (!response.ok) {
       showMessage(data.message, true);
       if (response.status === 404 || response.status === 409) {
-        returnToSchedule = stillFocused();
+        returnToSchedule = shouldRestoreFocus;
         if (returnToSchedule) scheduleTitle.focus();
         if (selectedSlot?.id === slotId) setSelection(undefined);
         await loadAvailability();
-      } else if (stillFocused()) {
+      } else if (shouldRestoreFocus) {
         bookingMessage.focus();
       }
-      retryBooking.hidden = true;
       return;
     }
 
@@ -286,8 +303,7 @@ async function sendAttempt(attempt) {
     }
     bookingId.textContent = data.id;
     receipt.hidden = false;
-    if (stillFocused()) receipt.focus();
-    retryBooking.hidden = true;
+    if (shouldRestoreFocus) receipt.focus();
     if (selectedSlot?.id === slotId) setSelection(undefined);
     await loadAvailability();
   } catch {
@@ -307,8 +323,38 @@ async function sendAttempt(attempt) {
 
 function showRetry(attempt, message) {
   unconfirmedAttempt = attempt;
-  retryBooking.hidden = false;
+  retryPanel.hidden = false;
   showMessage(message, true);
+}
+
+function readSavedAttempt() {
+  try {
+    const attempt = JSON.parse(sessionStorage.getItem(attemptStorageKey));
+    if (attempt && typeof attempt.key === 'string' && /^[a-f0-9]{48}$/.test(attempt.key)
+      && [attempt.name, attempt.slotId, attempt.roomName, attempt.slotLabel].every((value) =>
+        typeof value === 'string' && value.length > 0 && value.length <= 160)
+      && (attempt.owner === null || (typeof attempt.owner === 'string' && /^[a-f0-9-]{36}$/.test(attempt.owner)))) {
+      return attempt;
+    }
+  } catch {
+    // Storage can be unavailable. Same-page retries still work.
+  }
+}
+
+function storeAttempt(attempt) {
+  try {
+    if (attempt) sessionStorage.setItem(attemptStorageKey, JSON.stringify(attempt));
+    else sessionStorage.removeItem(attemptStorageKey);
+  } catch {
+    // The current page can continue when storage is unavailable.
+  }
+}
+
+function clearAttempt() {
+  storeAttempt();
+  unconfirmedAttempt = undefined;
+  retryPanel.hidden = true;
+  setSelection(selectedSlot);
 }
 
 function updateBookingControls() {
@@ -321,6 +367,7 @@ function updateBookingControls() {
   }
   submit.textContent = bookingPending && !unconfirmedAttempt ? 'Confirming…' : 'Confirm booking';
   retryBooking.setAttribute('aria-disabled', String(bookingPending));
+  forgetRetry.setAttribute('aria-disabled', String(bookingPending));
   retryBooking.textContent = bookingPending ? 'Retrying…' : 'Retry booking';
 }
 

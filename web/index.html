@@ -51,7 +51,13 @@
         </form>
         <p id="booking-message" class="notice" tabindex="-1" hidden></p>
         <p id="booking-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
-        <button id="retry-booking" class="secondary" type="button" hidden>Retry booking</button>
+        <div id="booking-retry" hidden>
+          <div class="account-actions">
+            <button id="retry-booking" class="secondary" type="button">Retry booking</button>
+            <button id="forget-retry" class="text-button" type="button" aria-describedby="forget-retry-note">Forget retry</button>
+          </div>
+          <p id="forget-retry-note" class="account-note">A booking may already exist. Forgetting the retry clears this tab’s saved request.</p>
+        </div>
         <div id="receipt" class="receipt" role="group" aria-labelledby="receipt-title" aria-describedby="booking-id" tabindex="-1" hidden>
           <strong id="receipt-title">Confirmation reference</strong>
           <p id="booking-id"></p>
