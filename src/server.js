@@ -367,9 +367,16 @@ export async function createApp(databasePath = defaultDatabasePath, {
         throw new RequestError(status, result.reason, message);
       }
 
-      if (path === '/api/bookings') {
+      if (path === '/api/bookings/context') {
+        if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+        const customer = bookingCustomer(store, sessionToken(request));
+        return sendJson(response, 200, { owner: customer?.id ?? null });
+      }
+
+      const ownerCheckedBooking = path === '/api/bookings/submit';
+      if (path === '/api/bookings' || ownerCheckedBooking) {
         const token = sessionToken(request);
-        if (request.method === 'GET') {
+        if (!ownerCheckedBooking && request.method === 'GET') {
           const customer = store.customers.current(token);
           if (!customer) throw new RequestError(401, 'sign_in_required', 'Sign in to see your bookings.');
           requireVerifiedAccount(customer);
@@ -379,15 +386,15 @@ export async function createApp(databasePath = defaultDatabasePath, {
           if (!page) throw new RequestError(400, 'invalid_history_cursor', 'Reload your booking history to continue.');
           return sendJson(response, 200, page);
         }
-        if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
+        if (request.method !== 'POST') return methodNotAllowed(response, ownerCheckedBooking ? 'POST' : 'GET, POST');
 
         requireSameOrigin(request);
         const body = await readJson(request);
-        const customer = store.customers.current(token);
-        if (token !== null && !customer) {
-          throw new RequestError(401, 'sign_in_required', 'Your session expired. Sign in before submitting this booking.');
+        const customer = bookingCustomer(store, token);
+        const owner = customer?.id ?? null;
+        if (ownerCheckedBooking && body?.bookingOwner !== owner) {
+          throw new RequestError(409, 'booking_owner_changed', 'The signed-in account changed. Check your account before retrying.');
         }
-        requireVerifiedAccount(customer);
         const slotId = body?.slotId;
         const name = typeof body?.name === 'string' ? body.name.trim() : '';
 
@@ -400,7 +407,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
           throw new RequestError(400, 'invalid_idempotency_key', 'Use 32–128 letters, digits, hyphens or underscores for the booking key.');
         }
 
-        const result = store.book(slotId, name, key, customer?.id);
+        const result = store.book(slotId, name, key, owner);
         if (result.booking) {
           if (result.replayed) response.setHeader('Idempotency-Replayed', 'true');
           return sendJson(response, result.replayed ? 200 : 201, result.booking);
@@ -480,6 +487,15 @@ function requireVerifiedAccount(customer) {
   if (customer?.emailVerificationRequired && customer.emailVerifiedAt === null) {
     throw new RequestError(403, 'email_verification_required', 'Verify your email in My bookings before using this account.');
   }
+}
+
+function bookingCustomer(store, token) {
+  const customer = store.customers.current(token);
+  if (token !== null && !customer) {
+    throw new RequestError(401, 'sign_in_required', 'Your session expired. Sign in before submitting this booking.');
+  }
+  requireVerifiedAccount(customer);
+  return customer;
 }
 
 function requireOperator(store, request) {
