@@ -168,7 +168,12 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   });
   t.diagnostic('A fresh operator session found the original booking reference after recovery.');
 
-  const replay = await book(lateSlot, lateKey, session);
+  const context = await staging.request(bookings + '/context', { headers: session });
+  assert.equal(context.status, 200);
+  const replay = await staging.request(bookings + '/submit', {
+    method: 'POST', headers: { ...session, 'Idempotency-Key': lateKey },
+    body: { slotId: lateSlot, name: credentials.name, bookingOwner: context.body.owner },
+  });
   assert.equal(replay.status, 200);
   assert.equal(replay.headers['idempotency-replayed'], 'true');
   assert.deepEqual(replay.body, late.body);

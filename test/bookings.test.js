@@ -102,6 +102,39 @@ test('idempotent retries converge across processes and survive restart', { timeo
   assert.deepEqual(replay.body, created.body);
 });
 
+test('an owner-checked booking rejects an account switch even before a booking exists', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const ownerCookie = await registerCustomer(first.url, 'original-owner');
+  const otherCookie = await registerCustomer(second.url, 'other-owner');
+  const context = (url, cookie) => requestJson(url, '/api/bookings/context', 'GET', undefined, cookie);
+  const original = await context(first.url, ownerCookie);
+  assert.equal(original.status, 200);
+  assert.match(original.body.owner, /^[a-f0-9-]{36}$/);
+  assert.notEqual((await context(second.url, otherCookie)).body.owner, original.body.owner);
+  assert.deepEqual((await context(second.url)).body, { owner: null });
+  assert.equal((await context(first.url, 'syncslot_session=' + '0'.repeat(64))).status, 401);
+
+  const { slots } = await availability(first.url);
+  const slot = slots.find(isStableSlot);
+  const attempt = { slotId: slot.id, name: 'Original owner', bookingOwner: original.body.owner };
+  const key = 'original-owner-before-first-booking';
+  const post = (url, body, cookie) =>
+    requestJson(url, '/api/bookings/submit', 'POST', body, cookie, { 'Idempotency-Key': key });
+  for (const [body, cookie] of [[attempt, otherCookie], [attempt, undefined], [{ ...attempt, bookingOwner: null }, otherCookie]]) {
+    const result = await post(second.url, body, cookie);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error, 'booking_owner_changed');
+  }
+  assert.equal((await availability(first.url)).slots.find(({ id }) => id === slot.id).available, true);
+
+  const booked = await post(second.url, attempt, ownerCookie);
+  assert.equal(booked.status, 201);
+  const replay = await post(first.url, attempt, ownerCookie);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, booked.body);
+});
+
 test('concurrent startup upgrades an original database without losing bookings', { timeout: 15_000 }, async (t) => {
   const fixture = await createFixture(t);
   const originalSchema = await readFile(new URL('./fixtures/initial-schema.sql', import.meta.url), 'utf8');

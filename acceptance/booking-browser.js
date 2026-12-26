@@ -62,7 +62,7 @@ test('a lost confirmation puts focus on Retry booking and replays the same reque
   const { page, origin } = await newBookingPage(t);
   const attempts = [];
   let booked;
-  await page.route('**/api/bookings', async (route) => {
+  await page.route('**/api/bookings/submit', async (route) => {
     const request = route.request();
     attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
     if (attempts.length === 1) {
@@ -84,6 +84,89 @@ test('a lost confirmation puts focus on Retry booking and replays the same reque
   assert.equal(attempts.length, 2);
   assert.deepEqual(attempts[1], attempts[0]);
   assert.equal(await page.locator('#booking-id').textContent(), booked.id);
+});
+
+test('a guest can recover a saved receipt after reload while availability is offline', { timeout: 25_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  const attempts = [];
+  let booked;
+  await page.route('**/api/bookings/submit', async (route) => {
+    const request = route.request();
+    attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    if (attempts.length === 1) {
+      const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem('syncslot.pending-booking')));
+      assert.equal(stored.key, attempts[0].key);
+      assert.equal(stored.owner, null);
+      const original = await route.fetch();
+      assert.equal(original.status(), 201);
+      booked = await original.json();
+      await route.abort();
+    } else {
+      await route.continue();
+    }
+  });
+
+  await selectFirstSlot(page, origin, 'Reload guest');
+  await page.locator(submit).press('Enter');
+  await waitForFocus(page, '#retry-booking');
+  await page.route('**/api/availability', (route) => route.abort(), { times: 1 });
+  await page.reload();
+  await page.locator('#reload').waitFor();
+  assert.equal(attempts.length, 1);
+  assert.match(await page.locator('#booking-announcement').textContent(), /saved booking attempt/);
+  await page.locator('#retry-booking').press('Enter');
+  await waitForFocus(page, '#receipt');
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.equal(await page.locator('#booking-id').textContent(), booked.id);
+  await page.reload();
+  assert.equal(await page.locator('#retry-booking').isVisible(), false);
+});
+
+test('a saved attempt waits for its original account when the session changes', { timeout: 25_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  const original = { email: 'original-retry@example.test', name: 'Original retry', password: 'a long acceptance password' };
+  const other = { ...original, email: 'other-retry@example.test', name: 'Other retry' };
+  const create = (data) => page.request.post(origin + '/api/account', { data });
+  assert.equal((await create(original)).status(), 201);
+  await page.route('**/api/bookings/submit', (route) => route.abort(), { times: 1 });
+  await selectFirstSlot(page, origin, original.name);
+  await page.locator(submit).press('Enter');
+  await waitForFocus(page, '#retry-booking');
+  assert.equal((await page.request.delete(origin + '/api/session')).status(), 204);
+  assert.equal((await create(other)).status(), 201);
+  await page.reload();
+  await page.locator('#retry-booking').press('Enter');
+  await page.locator('#booking-message').filter({ hasText: 'Sign in to the original account' }).waitFor();
+  const otherHistory = await page.request.get(origin + '/api/bookings');
+  assert.deepEqual((await otherHistory.json()).bookings, []);
+  assert.equal(await page.locator('#retry-booking').isVisible(), true);
+
+  const login = await page.request.post(origin + '/api/session', { data: original });
+  assert.equal(login.status(), 200);
+  await page.locator('#retry-booking').press('Enter');
+  await waitForFocus(page, '#receipt');
+  const reference = await page.locator('#booking-id').textContent();
+  const originalHistory = await page.request.get(origin + '/api/bookings');
+  assert.deepEqual((await originalHistory.json()).bookings.map(({ id }) => id), [reference]);
+});
+
+test('forgetting a saved retry releases the local booking controls without sending a request', { timeout: 20_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  let submissions = 0;
+  await page.route('**/api/bookings/submit', (route) => {
+    submissions++;
+    return route.abort();
+  });
+  await selectFirstSlot(page, origin, 'Forget guest');
+  await page.locator(submit).press('Enter');
+  await waitForFocus(page, '#retry-booking');
+  await page.reload();
+  await page.locator('#forget-retry').press('Enter');
+  await waitForFocus(page, '#booking-message');
+  assert.equal(submissions, 1);
+  assert.equal(await page.locator(firstSlot).getAttribute('aria-disabled'), 'false');
+  await page.reload();
+  assert.equal(await page.locator('#retry-booking').isVisible(), false);
 });
 
 test('a stale slot moves keyboard focus to another available time after refreshing', { timeout: 20_000 }, async (t) => {
@@ -109,7 +192,7 @@ test('confirmation keeps focus on the room filter when the customer moves there 
   await selectFirstSlot(page, origin, 'Browsing guest');
   const received = Promise.withResolvers();
   const release = Promise.withResolvers();
-  await page.route('**/api/bookings', async (route) => {
+  await page.route('**/api/bookings/submit', async (route) => {
     received.resolve();
     await release.promise;
     await route.continue();

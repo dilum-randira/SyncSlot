@@ -148,18 +148,25 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.equal(before.body.slots.find(({ id }) => id === slotId).available, true);
 
     const bookings = '/api/bookings';
-    const book = (key) => request(bookings, {
-      method: 'POST', headers: { ...customer, 'Idempotency-Key': key }, body: { slotId, name: 'Staging customer' },
+    const submit = bookings + '/submit';
+    const context = await request(bookings + '/context', { headers: customer });
+    assert.equal(context.status, 200);
+    const book = (key, headers = customer) => request(submit, {
+      method: 'POST', headers: { ...headers, 'Idempotency-Key': key },
+      body: { slotId, name: 'Staging customer', bookingOwner: context.body.owner },
     });
+    const wrongOwner = await book(randomUUID(), operator);
+    assert.equal(wrongOwner.status, 409);
+    assert.equal(wrongOwner.body.error, 'booking_owner_changed');
     const keys = Array.from({ length: 30 }, () => randomUUID());
-    const results = await Promise.all(keys.map(book));
+    const results = await Promise.all(keys.map((key) => book(key)));
     const winner = results.findIndex(({ status }) => status === 201);
     assert.equal(results.filter(({ status }) => status === 201).length, 1);
     assert.equal(results.filter(({ status, body }) => status === 409 && body.error === 'slot_taken').length, 29);
     const receipt = results[winner].body;
     const log = (await readFile(staging.accessLog, 'utf8')).split('\n');
     for (const address of staging.addresses) {
-      assert.ok(log.some((line) => line.startsWith('POST /api/bookings ') && line.endsWith(' ' + address)));
+      assert.ok(log.some((line) => line.startsWith('POST ' + submit + ' ') && line.endsWith(' ' + address)));
     }
     const database = new DatabaseSync(staging.databasePath, { readOnly: true });
     try {
