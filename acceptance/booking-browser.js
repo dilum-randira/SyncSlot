@@ -62,7 +62,7 @@ test('a lost confirmation puts focus on Retry booking and replays the same reque
   const { page, origin } = await newBookingPage(t);
   const attempts = [];
   let booked;
-  await page.route('**/api/bookings', async (route) => {
+  await page.route('**/api/bookings/submit', async (route) => {
     const request = route.request();
     attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
     if (attempts.length === 1) {
@@ -109,7 +109,7 @@ test('confirmation keeps focus on the room filter when the customer moves there 
   await selectFirstSlot(page, origin, 'Browsing guest');
   const received = Promise.withResolvers();
   const release = Promise.withResolvers();
-  await page.route('**/api/bookings', async (route) => {
+  await page.route('**/api/bookings/submit', async (route) => {
     received.resolve();
     await release.promise;
     await route.continue();
