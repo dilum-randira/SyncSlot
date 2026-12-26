@@ -10,7 +10,7 @@ Use Node.js 24 or later. From the repository root, run the server and open http:
 npm start
 ```
 
-Select an available time, enter a name and confirm. The app shows the reservation reference. If the connection drops before confirmation, use **Retry booking** in the same tab to recover the result. The first startup adds three demo rooms and the next seven calendar days of inventory in Sri Lanka Standard Time. Restarting refreshes the demo schedule and preserves existing reservations in `data/syncslot.sqlite`. The server applies database upgrades automatically at startup.
+Select an available time, enter a name and confirm. The app shows the reservation reference. If the connection drops before confirmation, use **Retry booking** in the same tab, including after reloading it. The first startup adds three demo rooms and the next seven calendar days of inventory in Sri Lanka Standard Time. Restarting refreshes the demo schedule and preserves existing reservations in `data/syncslot.sqlite`. The server applies database upgrades automatically at startup.
 
 Set `PORT`, `HOST` or `SYNCSLOT_DB` to override the default port, bind address or SQLite path. The default bind address is loopback. The current build is intended for local testing. For HTTPS through a reverse proxy, set `SYNCSLOT_SECURE_COOKIES=1` so browsers send session cookies over HTTPS. Use the [deployment guide](docs/deployment.md) for operator-only inventory, health probes and shutdown. Public account operation is tracked in the [SDLC plan](docs/sdlc.md).
 
@@ -76,6 +76,8 @@ The suite starts two Node processes against one temporary database. It sends 30 
 | --- | --- |
 | `GET /api/availability` | Lists demo rooms and future bookable or booked slots. |
 | `POST /api/bookings` with `slotId` and `name` | Creates a guest reservation or links it to the signed-in account. An optional `Idempotency-Key` makes successful submissions safely repeatable. |
+| `GET /api/bookings/context` | Returns the current account ID in `owner`, or null for a guest. |
+| `POST /api/bookings/submit` with `slotId`, `name`, and `bookingOwner` | Uses the same booking logic and checks that the original account ID or guest value still matches the current session. Send the same `Idempotency-Key` when retrying. |
 | `GET /api/bookings` | Lists the signed-in account’s bookings and their statuses. |
 | `GET /api/bookings?view=all` | Returns up to 20 of the signed-in account’s bookings per page. Views are `all`, `active` for upcoming and in progress, `past` for completed, and `cancelled`. Pass the response’s `nextBefore` value as `before` with the same view to fetch the next page. A null cursor means the page is the last. |
 | `PUT /api/bookings/{id}/cancellation` | Cancels an upcoming reservation owned by the signed-in account. Repeats return the original cancellation timestamp. |
@@ -100,4 +102,4 @@ The suite starts two Node processes against one temporary database. It sends 30 
 
 Send a fresh random `Idempotency-Key` with each new booking. Keys accept 32–128 letters, digits, hyphens or underscores. After a timeout, resend the same key, slot ID and name. The first successful request returns HTTP 201. A repeat returns HTTP 200 with the original confirmation and `Idempotency-Replayed: true`. Reusing a successful key with a different slot, trimmed name, or account returns HTTP 409. A guest submission and a signed-in submission have distinct owners for this check. Replaying a cancelled reservation returns its original confirmation with `cancelledAt` and leaves the slot’s current booking intact. An unkeyed request for an already booked slot also returns HTTP 409.
 
-The booking UI keeps an unconfirmed submission in the current page. Keep that page open while retrying.
+The browser saves the unconfirmed attempt in the current tab when storage is available. Retry using the original account, or sign out first if the original request was made as a guest. **Forget retry** clears the saved request. Any booking already made still holds its slot.
