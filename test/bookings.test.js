@@ -835,7 +835,11 @@ test('operator-managed deployments start empty and report liveness separately fr
   const localProbe = url + '/internal/deployment-ready';
   const identity = await fetch(localProbe);
   assert.equal(identity.status, 200);
-  assert.match((await identity.json()).databaseIdentity, /^[0-9a-f]{64}$/);
+  const deployment = await identity.json();
+  assert.match(deployment.databaseIdentity, /^[0-9a-f]{64}$/);
+  assert.deepEqual(deployment.configuration, {
+    secureCookies: false, demoData: false, mailTransport: 'disabled', mailOrigin: null,
+  });
   const proxied = await fetch(localProbe, { headers: { 'X-Forwarded-Proto': 'https' } });
   assert.equal(proxied.status, 404);
   assert.deepEqual(await proxied.json(), { error: 'not_found', message: 'Page not found.' });

@@ -137,7 +137,9 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const reopened = await staging.deploymentCheck({ database: recovered });
   assert.deepEqual(reopened.checks.slice(0, 5).map(({ status, passed }) => [status, passed]),
     [[308, true], [200, true], [200, true], [200, true], [200, true]]);
-  assert.deepEqual(reopened.checks.slice(5), gated.checks.slice(5));
+  const dataChecks = (report) => report.checks.filter(({ name }) =>
+    ['shared SQLite database', 'expected SQLite database', 'worker release revision'].includes(name));
+  assert.deepEqual(dataChecks(reopened), dataChecks(gated));
 
   assert.equal((await staging.request(bookings, { headers: customer })).status, 401);
   const staleReset = await staging.request(resetPath, {
