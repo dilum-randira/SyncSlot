@@ -50,13 +50,14 @@ export async function startStaging(t, { workerRoot = stagingRoot } = {}) {
     return process;
   }
 
-  async function startBackend(path, port = 0, root = workerRoot) {
+  async function startBackend(path, port = 0, root = workerRoot, overrides = {}) {
     const app = start(process.execPath, ['src/server.js'], {
       cwd: root,
       env: {
         ...process.env, HOST: loopback, PORT: String(port), SYNCSLOT_DB: path, SYNCSLOT_DEMO_DATA: '0',
         SYNCSLOT_SECURE_COOKIES: '1', SYNCSLOT_PUBLIC_URL: publicUrl, SYNCSLOT_MAIL_OUTBOX: outbox,
         SYNCSLOT_RESEND_API_KEY: undefined, SYNCSLOT_MAIL_FROM: undefined,
+        ...overrides,
       },
     });
     const output = createInterface({ input: app.child.stdout });
@@ -88,11 +89,13 @@ export async function startStaging(t, { workerRoot = stagingRoot } = {}) {
     backends = [];
   }
 
-  async function startRecoveredBackends(path, secondPath = path, { secondRoot = workerRoot } = {}) {
+  async function startRecoveredBackends(path, secondPath = path, {
+    secondRoot = workerRoot, firstEnvironment, secondEnvironment,
+  } = {}) {
     if (backends.length) throw new Error('Stop both workers before starting the recovered database.');
     backends = await Promise.all([
-      startBackend(path, ports[0]),
-      startBackend(secondPath, ports[1], secondRoot),
+      startBackend(path, ports[0], workerRoot, firstEnvironment),
+      startBackend(secondPath, ports[1], secondRoot, secondEnvironment),
     ]);
   }
 
@@ -100,12 +103,15 @@ export async function startStaging(t, { workerRoot = stagingRoot } = {}) {
     return Promise.all(ports.map((port) => send(httpRequest, port, '/readyz')));
   }
 
-  async function deploymentCheck({ maintenance = false, trustCertificate = true, database, revision } = {}) {
+  async function deploymentCheck({
+    maintenance = false, production = false, trustCertificate = true, database, revision,
+  } = {}) {
     const args = [
       join(stagingRoot, 'src/deployment-check-cli.js'), publicUrl, '--http-port', String(httpPort),
       ...ports.flatMap((port) => ['--worker-port', String(port)]),
     ];
     if (maintenance) args.push('--maintenance');
+    if (production) args.push('--production');
     if (database !== undefined) args.push('--database', database);
     if (revision !== undefined) args.push('--revision', revision);
     const env = {

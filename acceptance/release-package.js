@@ -128,6 +128,7 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
     assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
     assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
+    assert.match(stdout, /The production check rejected drift in one ready worker without logging mail settings/);
     assert.match(stdout, /After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The candidate retained the original booking reference after switching both workers/);
     assert.match(stdout, /The previous release retained a booking accepted by the candidate after rollback/);

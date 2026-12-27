@@ -38,7 +38,10 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     assert.deepEqual(report.checks[5], { name: 'shared SQLite database', passed: true });
     const privateProbe = await staging.request('/internal/deployment-ready');
     assert.equal(privateProbe.status, 404);
-    assert.doesNotMatch(JSON.stringify(privateProbe.body), /databaseIdentity|revision/);
+    const route = (name) => report.checks.find((check) => check.name === name);
+    assert.equal(route('public HTTPS availability').passed, true);
+    assert.equal(route('worker readiness route is private').passed, true);
+    assert.doesNotMatch(JSON.stringify(privateProbe.body), /databaseIdentity|revision|configuration/);
     await assert.rejects(staging.deploymentCheck({ trustCertificate: false }), (error) => {
       assert.equal(error.code, 1);
       const { checks } = JSON.parse(error.stdout);
@@ -59,10 +62,22 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
       assert.equal((await staging.request('/readyz')).status, 503);
       const workers = await staging.backendReadiness();
       assert.deepEqual(workers.map(({ status }) => status), [200, 200]);
+      const gated = await staging.deploymentCheck({ maintenance: true });
+      assert.deepEqual(gated.checks.filter(({ name }) => name === 'public HTTPS booking gated')
+        .map(({ url, status, passed }) => [new URL(url).pathname, status, passed]), [
+        ['/api/bookings', 503, true],
+        ['/api/bookings/submit', 503, true],
+      ]);
     } finally {
       await staging.setMaintenance(false);
     }
     assert.equal((await staging.request('/readyz')).status, 200);
+    await assert.rejects(staging.deploymentCheck({ maintenance: true }), (error) => {
+      const { checks } = JSON.parse(error.stdout);
+      const routes = checks.filter(({ name }) => name === 'public HTTPS booking gated');
+      assert.deepEqual(routes.map(({ status, passed }) => [status, passed]), [[400, false], [400, false]]);
+      return true;
+    });
   });
 
   await t.test('limits account writes per connection address while preserving application responses', async () => {
@@ -219,4 +234,53 @@ test('SyncSlot HTTPS staging', { timeout: 25_000 }, async (t) => {
     const statuses = Object.fromEntries(history.body.bookings.map(({ id, status }) => [id, status]));
     assert.deepEqual(statuses, { [receipt.id]: 'cancelled', [replacement.body.id]: 'upcoming' });
   });
+});
+
+test('production host checks detect drift even when both workers are ready', { timeout: 25_000 }, async (t) => {
+  const staging = await startStaging(t);
+  await staging.setMaintenance(true);
+  await staging.stopBackends();
+
+  const providerEnvironment = {
+    SYNCSLOT_MAIL_OUTBOX: undefined,
+    SYNCSLOT_RESEND_API_KEY: 're_rehearsal_placeholder',
+    SYNCSLOT_MAIL_FROM: 'accounts@example.test',
+  };
+  await staging.startRecoveredBackends(staging.databasePath, staging.databasePath, {
+    firstEnvironment: providerEnvironment,
+    secondEnvironment: {
+      SYNCSLOT_SECURE_COOKIES: '0',
+      SYNCSLOT_DEMO_DATA: '1',
+      SYNCSLOT_PUBLIC_URL: 'https://other-origin.example.test',
+    },
+  });
+  const options = { maintenance: true, production: true, database: staging.databasePath };
+  const configurationChecks = ({ checks }) =>
+    checks.filter(({ name }) => name === 'production worker configuration');
+  await assert.rejects(staging.deploymentCheck(options), (error) => {
+    assert.equal(error.code, 1);
+    const output = JSON.parse(error.stdout);
+    const configs = configurationChecks(output);
+    assert.ok(output.checks.filter(({ name }) => name !== 'production worker configuration').every(({ passed }) => passed));
+    assert.deepEqual(configs.map(({ passed, mismatches }) => [passed, mismatches]), [
+      [true, []],
+      [false, ['secureCookies', 'demoData', 'mailTransport', 'mailOrigin']],
+    ]);
+    assert.doesNotMatch(error.stdout, /re_rehearsal_placeholder|accounts@example.test|other-origin.example.test/);
+    return true;
+  });
+  t.diagnostic('The production check rejected drift in one ready worker without logging mail settings.');
+
+  await staging.stopBackends();
+  await staging.startRecoveredBackends(staging.databasePath, staging.databasePath, {
+    firstEnvironment: providerEnvironment,
+    secondEnvironment: providerEnvironment,
+  });
+  const gated = await staging.deploymentCheck(options);
+  assert.equal(configurationChecks(gated).length, 2);
+  assert.ok(gated.checks.every(({ passed }) => passed));
+  await staging.setMaintenance(false);
+  const opened = await staging.deploymentCheck({ ...options, maintenance: false });
+  assert.deepEqual(configurationChecks(opened), configurationChecks(gated));
+  assert.ok(opened.checks.every(({ passed }) => passed));
 });
