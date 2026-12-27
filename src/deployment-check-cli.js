@@ -10,10 +10,10 @@ function validPort(value) {
   return port;
 }
 
-async function probe(name, url, verify) {
+async function probe(name, url, verify, options) {
   const result = { name, url: url.href };
   try {
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+    const response = await fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(5_000) });
     result.status = response.status;
     result.passed = await verify(response);
     return result;
@@ -32,7 +32,8 @@ function jsonStatus(code, expected) {
 async function maintenanceResponse(response) {
   const body = await response.json().catch(() => null);
   return response.status === 503 && body?.error === 'maintenance'
-    && /^[1-9]\d*$/.test(response.headers.get('retry-after') ?? '');
+    && /^[1-9]\d*$/.test(response.headers.get('retry-after') ?? '')
+    && /(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('cache-control') ?? '');
 }
 
 async function probeWorker(port) {
@@ -121,13 +122,33 @@ try {
     : [probe('public HTTPS liveness', liveness, jsonStatus(200, 'ok')),
       probe('public HTTPS readiness', readiness, jsonStatus(200, 'ready'))];
 
+  const publicRoutes = values.maintenance
+    ? ['/api/bookings', '/api/bookings/submit'].map((path) =>
+      probe('public HTTPS booking gated', new URL(path, origin), maintenanceResponse, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin.origin },
+        body: '{"bookingOwner":null}',
+      }))
+    : [
+      probe('public HTTPS availability', new URL('/api/availability', origin), async (response) => {
+        const body = await response.json().catch(() => null);
+        return response.status === 200 && typeof body?.timeZone === 'string'
+          && Array.isArray(body.rooms) && Array.isArray(body.slots);
+      }),
+      probe('worker readiness route is private', new URL('/internal/deployment-ready', origin), async (response) => {
+        await response.body?.cancel();
+        return response.status === 404;
+      }),
+    ];
+
   const redirect = probe('canonical HTTP redirect', http, async (response) => {
     await response.body?.cancel();
     return response.status === 308 && response.headers.get('location') === readiness.href;
   });
-  const [proxy, workers] = await Promise.all([
+  const [proxy, workers, routes] = await Promise.all([
     Promise.all([redirect, ...publicChecks]),
     Promise.all(workerPorts.map(probeWorker)),
+    Promise.all(publicRoutes),
   ]);
   const identities = workers.map(({ identity }) => identity);
   const shared = Boolean(identities[0]) && identities[0] === identities[1];
@@ -142,6 +163,7 @@ try {
       passed: workers.every(({ revision }) => revision === expectedRevision),
     });
   }
+  checks.push(...routes);
   if (values.production) checks.push(...checkProductionConfiguration(workers, origin.origin));
   console.log(JSON.stringify({ origin: origin.origin, maintenance: values.maintenance, checks }, null, 2));
   if (checks.some(({ passed }) => !passed)) process.exitCode = 1;
