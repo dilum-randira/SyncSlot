@@ -73,6 +73,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
   deliverAccountMessage,
   deferResetDelivery = false,
   releaseRevision,
+  deploymentConfig,
 } = {}) {
   const store = await openStore(databasePath, { demoData });
   const emailVerificationAvailable = Boolean(deliverAccountMessage);
@@ -126,6 +127,7 @@ export async function createApp(databasePath = defaultDatabasePath, {
         if (ready && deploymentProbe) {
           payload.databaseIdentity = store.databaseIdentity;
           if (releaseRevision) payload.revision = releaseRevision;
+          if (deploymentConfig) payload.configuration = deploymentConfig;
         }
         return sendJson(response, ready ? 200 : 503, payload);
       }
@@ -591,6 +593,12 @@ async function startServer() {
   const deliverAccountMessage = resend ? createResendDelivery(resend) : mailOutbox && await createMailOutbox(mailOutbox);
   const server = await createApp(databasePath, {
     secureCookies, demoData, deliverAccountMessage, deferResetDelivery: Boolean(resend), releaseRevision,
+    deploymentConfig: {
+      secureCookies,
+      demoData,
+      mailTransport: resend ? 'resend' : mailOutbox ? 'outbox' : 'disabled',
+      mailOrigin: resend?.publicUrl ?? mailOutbox?.publicUrl ?? null,
+    },
   });
   try {
     const listening = once(server, 'listening');
