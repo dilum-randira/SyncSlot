@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -26,6 +26,8 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const earlier = join(directory, 'online.sqlite');
   const final = join(directory, 'final.sqlite');
   const recovered = join(directory, 'recovered.sqlite');
+  const weakened = join(directory, 'weakened.sqlite');
+  const rejected = join(directory, 'rejected.sqlite');
 
   const room = await staging.request('/api/operator/rooms', {
     method: 'POST', headers: customer, body: { name: 'Recovery room', location: 'Test floor', capacity: 4 },
@@ -73,6 +75,23 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   });
   await db('backup', final);
   assert.deepEqual(activeBookings(final, lateSlot), [late.body.id]);
+  await cp(final, weakened);
+  const alteredSnapshot = new DatabaseSync(weakened);
+  try {
+    alteredSnapshot.exec(`
+      DROP INDEX bookings_by_active_slot;
+      CREATE INDEX bookings_by_active_slot ON bookings(slot_id) WHERE cancelled_at IS NULL;
+    `);
+    assert.equal(alteredSnapshot.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    alteredSnapshot.close();
+  }
+  const constraintError = /unexpected bookings_by_active_slot index definition/;
+  await assert.rejects(db('verify', weakened), constraintError);
+  await assert.rejects(db('restore', weakened, rejected), constraintError);
+  await assert.rejects(access(rejected), { code: 'ENOENT' });
+  t.diagnostic('The recovery tools rejected an intact SQLite copy with a weakened booking index.');
+
   await db('restore', final, recovered);
   const verification = await db('verify', recovered);
   assert.match(verification.stdout, /passed integrity and foreign key checks/);
