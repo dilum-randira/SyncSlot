@@ -81,7 +81,7 @@ curl -fsS http://127.0.0.1:3001/healthz
 curl -fsS http://127.0.0.1:3001/readyz
 ```
 
-Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite schema version and reads the room, slot and booking tables. It returns HTTP 503 if those checks fail. The automated suite separately tests reservation writes.
+Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite schema version, verifies the active-slot and request-key indexes, and reads the room, slot and booking tables. It returns HTTP 503 if those checks fail. The automated suite separately tests reservation writes.
 
 After configuring NGINX, run the read-only deployment check from the release directory on the host.
 

@@ -72,6 +72,35 @@ test('verification detects broken relationships and missing booking constraints'
   assert.throws(() => verifyDatabase(path), /missing the bookings_by_active_slot index/);
 });
 
+test('verification, backup and restore reject booking indexes with altered definitions', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const cases = [
+    ['bookings_by_active_slot', 'CREATE INDEX', 'slot_id', 'cancelled_at IS NULL'],
+    ['bookings_by_active_slot', 'CREATE UNIQUE INDEX', 'slot_id', 'cancelled_at IS NOT NULL'],
+    ['bookings_by_idempotency_key', 'CREATE UNIQUE INDEX', 'idempotency_key', 'idempotency_key IS NOT NULL AND cancelled_at IS NULL'],
+  ];
+  for (const [number, [name, create, column, predicate]] of cases.entries()) {
+    const path = join(directory, 'altered-' + number + '.sqlite');
+    const store = await openStore(path, { demoData: false });
+    store.close();
+    modifyDatabase(path, `DROP INDEX ${name}; ${create} ${name} ON bookings(${column}) WHERE ${predicate}`);
+    const error = new RegExp('unexpected ' + name + ' index definition');
+    assert.throws(() => verifyDatabase(path), error);
+    await assert.rejects(backupDatabase(path, join(directory, 'backup-' + number + '.sqlite')), error);
+    await assert.rejects(restoreDatabase(path, join(directory, 'recovered-' + number + '.sqlite')), error);
+  }
+  assert.ok((await readdir(directory)).every((name) => /^altered-[0-9]\.sqlite(?:-wal|-shm)?$/.test(name)));
+});
+
+test('legacy verification requires slot uniqueness before cancellation was supported', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, 'legacy.sqlite');
+  const sql = await readFile(new URL('./fixtures/initial-schema.sql', import.meta.url), 'utf8');
+  modifyDatabase(path, sql.replace('NOT NULL UNIQUE REFERENCES slots', 'NOT NULL REFERENCES slots'));
+  modifyDatabase(path, 'CREATE UNIQUE INDEX wrong_key ON bookings(slot_id, customer_name)');
+  assert.throws(() => verifyDatabase(path), /missing the legacy booking slot uniqueness constraint/);
+});
+
 test('verified recovery copies from the original schema can migrate on startup', async (t) => {
   const directory = await temporaryDirectory(t);
   const original = join(directory, 'original.sqlite');
