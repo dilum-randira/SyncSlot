@@ -39,5 +39,7 @@ function verifyIndex(readIndex, { name, sql }) {
 }
 
 function normalizeSql(sql) {
-  return sql.trim().replace(/\s+/g, ' ').replace(/\s*([()])\s*/g, '$1').toUpperCase();
+  // SQLite can quote the table name after ALTER TABLE RENAME.
+  return sql.trim().replace(/\s+/g, ' ').replace(/\bON "bookings"(?=[ (])/i, 'ON bookings')
+    .replace(/\s*([()])\s*/g, '$1').toUpperCase();
 }

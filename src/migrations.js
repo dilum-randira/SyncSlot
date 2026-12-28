@@ -1,4 +1,4 @@
-import { activeSlotIndex, requestKeyIndex } from './booking-indexes.js';
+import { activeSlotIndex, requestKeyIndex, verifyBookingIndexes } from './booking-indexes.js';
 
 const migrations = [
   `
@@ -150,6 +150,7 @@ export function migrate(database) {
       database.exec(migrations[index]);
       database.exec(`PRAGMA user_version = ${index + 1}`);
     }
+    verifyBookingIndexes(database, schemaVersion);
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
+import { verifyBookingIndexes } from './booking-indexes.js';
 import { createCustomerStore } from './customers.js';
 import { databaseFileIdentity } from './database-identity.js';
 import { migrate, schemaVersion } from './migrations.js';
@@ -133,6 +134,7 @@ export async function openStore(databasePath, { demoData = true } = {}) {
     isReady() {
       if (readSchemaVersion.get().user_version !== schemaVersion) return false;
       if (location !== null && databaseFileIdentity(location) !== openedIdentity) return false;
+      verifyBookingIndexes(database, schemaVersion);
       checkInventory.get();
       return true;
     },

@@ -874,6 +874,21 @@ test('operator-managed deployments start empty and report liveness separately fr
     assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
     database.exec('ALTER TABLE unavailable_bookings RENAME TO bookings');
     assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
+
+    database.exec(`
+      DROP INDEX bookings_by_active_slot;
+      CREATE INDEX bookings_by_active_slot ON bookings(slot_id) WHERE cancelled_at IS NULL;
+    `);
+    assert.deepEqual(await (await fetch(localProbe)).json(), { status: 'unavailable' });
+    assert.equal((await requestJson(url, '/readyz', 'GET')).status, 503);
+    assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
+    await assert.rejects(fixture.start(false, configuration), /unexpected bookings_by_active_slot index definition/);
+
+    database.exec(`
+      DROP INDEX bookings_by_active_slot;
+      CREATE UNIQUE INDEX bookings_by_active_slot ON bookings(slot_id) WHERE cancelled_at IS NULL;
+    `);
+    assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
   } finally {
     database.close();
   }
