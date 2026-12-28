@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { verifyBookingIndexes } from './booking-indexes.js';
 import { schemaVersion } from './migrations.js';
 
 const expectedFields = [
@@ -21,10 +22,8 @@ const expectedFields = [
 
 const expectedObjects = [
   [0, 'index', 'slots_by_start'],
-  [2, 'index', 'bookings_by_idempotency_key'],
   [3, 'index', 'bookings_by_customer'],
   [3, 'index', 'customer_sessions_by_expiry'],
-  [4, 'index', 'bookings_by_active_slot'],
   [5, 'index', 'rooms_by_name_and_location'],
   [6, 'trigger', 'slots_reject_published_overlap_insert'],
   [6, 'trigger', 'slots_reject_published_overlap_update'],
@@ -57,6 +56,8 @@ export function verifyDatabase(path) {
         throw new Error(`The SyncSlot database is missing the ${name} ${type}.`);
       }
     }
+
+    verifyBookingIndexes(database, version);
 
     const integrity = database.prepare('PRAGMA integrity_check(1)').get();
     if (integrity?.integrity_check !== 'ok') throw new Error('SQLite integrity check failed.');
