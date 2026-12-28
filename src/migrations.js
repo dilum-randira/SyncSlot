@@ -1,3 +1,5 @@
+import { activeSlotIndex, requestKeyIndex } from './booking-indexes.js';
+
 const migrations = [
   `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -26,8 +28,7 @@ const migrations = [
   `,
   `
     ALTER TABLE bookings ADD COLUMN idempotency_key TEXT;
-    CREATE UNIQUE INDEX bookings_by_idempotency_key ON bookings(idempotency_key)
-      WHERE idempotency_key IS NOT NULL;
+    ${requestKeyIndex.sql};
   `,
   `
     CREATE TABLE customers (
@@ -65,10 +66,8 @@ const migrations = [
     DROP TABLE bookings;
     ALTER TABLE bookings_v4 RENAME TO bookings;
 
-    CREATE UNIQUE INDEX bookings_by_active_slot ON bookings(slot_id)
-      WHERE cancelled_at IS NULL;
-    CREATE UNIQUE INDEX bookings_by_idempotency_key ON bookings(idempotency_key)
-      WHERE idempotency_key IS NOT NULL;
+    ${activeSlotIndex.sql};
+    ${requestKeyIndex.sql};
     CREATE INDEX bookings_by_customer ON bookings(customer_id, created_at DESC, id DESC);
   `,
   `
