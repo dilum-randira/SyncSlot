@@ -20,6 +20,7 @@ const forgetRetry = document.querySelector('#forget-retry');
 const bookingId = document.querySelector('#booking-id');
 const receipt = document.querySelector('#receipt');
 const attemptStorageKey = 'syncslot.pending-booking';
+const availabilityTimeout = 8_000;
 
 let rooms = [];
 let inventory = [];
@@ -28,6 +29,7 @@ let selectedSlot;
 let bookingPending = false;
 let unconfirmedAttempt = readSavedAttempt();
 let calendar;
+let availabilityRequest;
 
 roomFilter.addEventListener('change', renderSchedule);
 reloadButton.addEventListener('click', () => {
@@ -59,12 +61,17 @@ if (unconfirmedAttempt) {
 await loadAvailability();
 
 async function loadAvailability() {
+  availabilityRequest?.abort();
+  const request = new AbortController();
+  availabilityRequest = request;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(availabilityTimeout)]);
   reloadButton.setAttribute('aria-disabled', 'true');
   try {
-    const response = await fetch('/api/availability');
+    const response = await fetch('/api/availability', { signal });
     if (!response.ok) throw new Error('Availability could not be loaded.');
 
     const data = await response.json();
+    if (request.signal.aborted) return;
     const options = { timeZone: data.timeZone };
     calendar = {
       day: new Intl.DateTimeFormat('en-CA', { ...options, dateStyle: 'short' }),
@@ -90,13 +97,17 @@ async function loadAvailability() {
     if (document.activeElement === reloadButton) focusSchedule();
     reloadButton.hidden = true;
   } catch {
+    if (request.signal.aborted) return;
     availabilityError.textContent = 'Availability could not be refreshed. Try loading it again.';
     availabilityError.hidden = false;
     availabilityAnnouncement.textContent = availabilityError.textContent;
     reloadButton.hidden = false;
     if (!calendar) scheduleStatus.hidden = true;
   } finally {
-    reloadButton.setAttribute('aria-disabled', 'false');
+    if (availabilityRequest === request) {
+      availabilityRequest = undefined;
+      reloadButton.setAttribute('aria-disabled', 'false');
+    }
   }
 }
 
