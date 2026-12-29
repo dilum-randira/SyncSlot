@@ -197,6 +197,21 @@ function renderSchedule() {
   if (focusedSlot) focusSchedule(focusedSlot);
 }
 
+function reflectUnavailableSlot(slotId, reason) {
+  const slot = inventory.find((item) => item.id === slotId);
+  if (!slot) return;
+
+  if (reason === 'slot_taken') {
+    slot.available = false;
+  } else if (['slot_withdrawn', 'slot_elapsed', 'slot_not_found'].includes(reason)) {
+    inventory = inventory.filter((item) => item.id !== slotId);
+    renderDates();
+  } else {
+    return;
+  }
+  renderSchedule();
+}
+
 function setSelection(slot) {
   selectedSlot = slot;
   changeTime.hidden = !slot;
@@ -299,6 +314,7 @@ async function sendAttempt(attempt) {
       if (response.status === 404 || response.status === 409) {
         returnToSchedule = shouldRestoreFocus;
         if (returnToSchedule) scheduleTitle.focus();
+        reflectUnavailableSlot(slotId, data.error);
         if (selectedSlot?.id === slotId) setSelection(undefined);
         await loadAvailability();
       } else if (shouldRestoreFocus) {
@@ -315,6 +331,7 @@ async function sendAttempt(attempt) {
     bookingId.textContent = data.id;
     receipt.hidden = false;
     if (shouldRestoreFocus) receipt.focus();
+    if (!data.cancelledAt) reflectUnavailableSlot(slotId, 'slot_taken');
     if (selectedSlot?.id === slotId) setSelection(undefined);
     await loadAvailability();
   } catch {
