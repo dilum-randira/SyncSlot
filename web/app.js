@@ -20,6 +20,7 @@ const forgetRetry = document.querySelector('#forget-retry');
 const bookingId = document.querySelector('#booking-id');
 const receipt = document.querySelector('#receipt');
 const attemptStorageKey = 'syncslot.pending-booking';
+const availabilityTimeout = 8_000;
 
 let rooms = [];
 let inventory = [];
@@ -28,6 +29,7 @@ let selectedSlot;
 let bookingPending = false;
 let unconfirmedAttempt = readSavedAttempt();
 let calendar;
+let availabilityRequest;
 
 roomFilter.addEventListener('change', renderSchedule);
 reloadButton.addEventListener('click', () => {
@@ -59,12 +61,17 @@ if (unconfirmedAttempt) {
 await loadAvailability();
 
 async function loadAvailability() {
+  availabilityRequest?.abort();
+  const request = new AbortController();
+  availabilityRequest = request;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(availabilityTimeout)]);
   reloadButton.setAttribute('aria-disabled', 'true');
   try {
-    const response = await fetch('/api/availability');
+    const response = await fetch('/api/availability', { signal });
     if (!response.ok) throw new Error('Availability could not be loaded.');
 
     const data = await response.json();
+    if (request.signal.aborted) return;
     const options = { timeZone: data.timeZone };
     calendar = {
       day: new Intl.DateTimeFormat('en-CA', { ...options, dateStyle: 'short' }),
@@ -90,13 +97,17 @@ async function loadAvailability() {
     if (document.activeElement === reloadButton) focusSchedule();
     reloadButton.hidden = true;
   } catch {
+    if (request.signal.aborted) return;
     availabilityError.textContent = 'Availability could not be refreshed. Try loading it again.';
     availabilityError.hidden = false;
     availabilityAnnouncement.textContent = availabilityError.textContent;
     reloadButton.hidden = false;
     if (!calendar) scheduleStatus.hidden = true;
   } finally {
-    reloadButton.setAttribute('aria-disabled', 'false');
+    if (availabilityRequest === request) {
+      availabilityRequest = undefined;
+      reloadButton.setAttribute('aria-disabled', 'false');
+    }
   }
 }
 
@@ -186,6 +197,21 @@ function renderSchedule() {
   if (focusedSlot) focusSchedule(focusedSlot);
 }
 
+function reflectUnavailableSlot(slotId, reason) {
+  const slot = inventory.find((item) => item.id === slotId);
+  if (!slot) return;
+
+  if (reason === 'slot_taken') {
+    slot.available = false;
+  } else if (['slot_withdrawn', 'slot_elapsed', 'slot_not_found'].includes(reason)) {
+    inventory = inventory.filter((item) => item.id !== slotId);
+    renderDates();
+  } else {
+    return;
+  }
+  renderSchedule();
+}
+
 function setSelection(slot) {
   selectedSlot = slot;
   changeTime.hidden = !slot;
@@ -237,6 +263,7 @@ async function sendAttempt(attempt) {
   const initiator = document.activeElement;
   const stillFocused = () => initiator !== document.body && document.activeElement === initiator;
   let returnToSchedule = false;
+  let refreshAvailability = false;
   bookingPending = true;
   updateBookingControls();
   showMessage(unconfirmedAttempt ? 'Checking your booking…' : 'Confirming your booking…');
@@ -288,8 +315,9 @@ async function sendAttempt(attempt) {
       if (response.status === 404 || response.status === 409) {
         returnToSchedule = shouldRestoreFocus;
         if (returnToSchedule) scheduleTitle.focus();
+        reflectUnavailableSlot(slotId, data.error);
         if (selectedSlot?.id === slotId) setSelection(undefined);
-        await loadAvailability();
+        refreshAvailability = true;
       } else if (shouldRestoreFocus) {
         bookingMessage.focus();
       }
@@ -304,8 +332,9 @@ async function sendAttempt(attempt) {
     bookingId.textContent = data.id;
     receipt.hidden = false;
     if (shouldRestoreFocus) receipt.focus();
+    if (!data.cancelledAt) reflectUnavailableSlot(slotId, 'slot_taken');
     if (selectedSlot?.id === slotId) setSelection(undefined);
-    await loadAvailability();
+    refreshAvailability = true;
   } catch {
     if (Object.hasOwn(attempt, 'owner')) {
       showRetry(attempt, `We couldn't confirm your booking for ${roomName} on ${slotLabel}. Retry to get the result.`);
@@ -318,6 +347,7 @@ async function sendAttempt(attempt) {
     bookingPending = false;
     updateBookingControls();
     if (returnToSchedule && document.activeElement === scheduleTitle) focusSchedule();
+    if (refreshAvailability) void loadAvailability();
   }
 }
 

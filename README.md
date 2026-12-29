@@ -102,4 +102,6 @@ The suite starts two Node processes against one temporary database. It sends 30 
 
 Send a fresh random `Idempotency-Key` with each new booking. Keys accept 32–128 letters, digits, hyphens or underscores. After a timeout, resend the same key, slot ID and name. The first successful request returns HTTP 201. A repeat returns HTTP 200 with the original confirmation and `Idempotency-Replayed: true`. Reusing a successful key with a different slot, trimmed name, or account returns HTTP 409. A guest submission and a signed-in submission have distinct owners for this check. Replaying a cancelled reservation returns its original confirmation with `cancelledAt` and leaves the slot’s current booking intact. An unkeyed request for an already booked slot also returns HTTP 409.
 
+After confirmation or a slot conflict, the booking page reflects the result immediately. Other times can still be selected while availability refreshes. If a refresh fails or times out, **Reload availability** retries it and the server still checks each new reservation.
+
 The browser saves the unconfirmed attempt in the current tab when storage is available. Retry using the original account, or sign out first if the original request was made as a guest. **Forget retry** clears the saved request. Any booking already made still holds its slot.

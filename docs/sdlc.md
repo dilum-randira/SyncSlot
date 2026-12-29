@@ -7,6 +7,7 @@ SyncSlot lets people reserve rooms in a shared workspace. A single reservation o
 | Area | Acceptance criterion | Status |
 | --- | --- | --- |
 | Availability | A customer can choose a room and see future slots with clear time zone and availability labels. | Implemented for demo and operator inventory |
+| Availability recovery | A stalled refresh exposes a keyboard retry. After a booking result, other times remain selectable and a known unavailable time remains disabled or disappears until current inventory arrives. | Chromium coverage for timeouts, conflicts and overlapping refreshes |
 | Booking | A valid request receives a confirmation that survives a server restart. | Implemented |
 | Keyboard booking | A keyboard user can choose a time, correct a name, reach their receipt, retry a lost response, and continue after a slot is taken. | Verified in Chromium at 320 px and 390 px. Manual screen-reader checks pending |
 | Concurrency | Simultaneous requests for one slot produce exactly one booking and explicit conflict responses. Requests for different slots succeed independently. | Direct and HTTPS integration coverage |
@@ -60,6 +61,8 @@ Cancellation updates an owned, upcoming booking in one database statement. The s
 The customer history page loads 20 records at a time. It orders by creation timestamp and booking reference, and uses the last returned reference as a cursor tied to the signed-in account. Older pages continue from that reference when new bookings arrive. The active view groups upcoming and in-progress reservations. Cancelling an upcoming booking moves it to the cancelled view with its original reference.
 
 ## Browser acceptance
+
+Availability requests have an eight-second deadline. A newer request supersedes the previous read, so earlier responses cannot replace newer inventory. The page applies definitive booking outcomes before refreshing in the background, preserves usable controls and provides **Reload availability** when the refresh fails.
 
 The booking page moves focus to the reservation form when a customer chooses a time. Persistent status regions announce availability changes and booking results. The Chromium suite checks keyboard focus through refresh, validation, conflict and retry against the application. It also checks that a retry sends the same request key and returns the confirmed reference. Booking management checks cover sign-in, dialog dismissal, confirmation, pending focus, session expiry and recovery of a lost cancellation response. Chromium’s accessibility tree includes the room, updated status, time and original reference at the focus target. Recovery now preserves focus during submission and links field errors to the inputs. Automated scans cover nine customer page states. The next milestone is the manual screen-reader pass for booking, cancellation and recovery. [Accessibility acceptance](accessibility.md) [WCAG status messages guidance](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) · [WAI modal dialog guidance](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
 
