@@ -263,6 +263,7 @@ async function sendAttempt(attempt) {
   const initiator = document.activeElement;
   const stillFocused = () => initiator !== document.body && document.activeElement === initiator;
   let returnToSchedule = false;
+  let refreshAvailability = false;
   bookingPending = true;
   updateBookingControls();
   showMessage(unconfirmedAttempt ? 'Checking your booking…' : 'Confirming your booking…');
@@ -316,7 +317,7 @@ async function sendAttempt(attempt) {
         if (returnToSchedule) scheduleTitle.focus();
         reflectUnavailableSlot(slotId, data.error);
         if (selectedSlot?.id === slotId) setSelection(undefined);
-        await loadAvailability();
+        refreshAvailability = true;
       } else if (shouldRestoreFocus) {
         bookingMessage.focus();
       }
@@ -333,7 +334,7 @@ async function sendAttempt(attempt) {
     if (shouldRestoreFocus) receipt.focus();
     if (!data.cancelledAt) reflectUnavailableSlot(slotId, 'slot_taken');
     if (selectedSlot?.id === slotId) setSelection(undefined);
-    await loadAvailability();
+    refreshAvailability = true;
   } catch {
     if (Object.hasOwn(attempt, 'owner')) {
       showRetry(attempt, `We couldn't confirm your booking for ${roomName} on ${slotLabel}. Retry to get the result.`);
@@ -346,6 +347,7 @@ async function sendAttempt(attempt) {
     bookingPending = false;
     updateBookingControls();
     if (returnToSchedule && document.activeElement === scheduleTitle) focusSchedule();
+    if (refreshAvailability) void loadAvailability();
   }
 }
 
