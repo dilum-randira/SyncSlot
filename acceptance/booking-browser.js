@@ -220,3 +220,84 @@ test('retrying availability returns focus to the schedule when the server respon
   await reload.press('Enter');
   await waitForFocus(page, firstSlot);
 });
+
+test('a taken time stays unavailable when refreshing fails', { timeout: 20_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  await selectFirstSlot(page, origin, 'Waiting guest');
+  const previous = await page.request.post(origin + '/api/bookings', {
+    data: { slotId: 'slot-0', name: 'Earlier guest' },
+  });
+  assert.equal(previous.status(), 201);
+  await page.route('**/api/availability', (route) => route.fulfill({ status: 503, body: '' }), { times: 1 });
+
+  await page.locator(submit).press('Enter');
+  await page.getByRole('button', { name: 'Reload availability' }).waitFor();
+  await waitForFocus(page, secondSlot);
+  assert.ok(await page.locator(firstSlot).isDisabled());
+  assert.match(await page.locator('#booking-announcement').textContent(), /Someone just booked/);
+  assert.match(await page.locator('#availability-announcement').textContent(), /could not be refreshed/);
+});
+
+test('a slow refresh cannot block the next booking or restore older availability', { timeout: 20_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  await selectFirstSlot(page, origin, 'First reservation');
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  await page.route('**/api/availability', async (route) => {
+    try {
+      const snapshot = await route.fetch();
+      held.resolve(route.request());
+      await release.promise;
+      await route.fulfill({ response: snapshot });
+    } catch (error) {
+      held.reject(error);
+    } finally {
+      completed.resolve();
+    }
+  }, { times: 1 });
+
+  try {
+    await page.locator(submit).press('Enter');
+    await waitForFocus(page, '#receipt');
+    const slowRequest = await held.promise;
+    const cancelled = page.waitForEvent('requestfailed', (request) => request === slowRequest);
+    const firstReference = await page.locator('#booking-id').textContent();
+    assert.ok(await page.locator(firstSlot).isDisabled());
+    assert.equal(await page.locator(secondSlot).getAttribute('aria-disabled'), 'false');
+
+    await page.locator(secondSlot).press('Enter');
+    await page.locator('#customer-name').fill('Second reservation');
+    await page.locator(submit).press('Enter');
+    await waitForFocus(page, '#receipt');
+    assert.notEqual(await page.locator('#booking-id').textContent(), firstReference);
+    await cancelled;
+    release.resolve();
+    await completed.promise;
+    assert.ok(await page.locator(firstSlot).isDisabled());
+    assert.ok(await page.locator(secondSlot).isDisabled());
+    assert.equal(await page.locator('#availability-error').isVisible(), false);
+  } finally {
+    release.resolve();
+  }
+});
+
+test('an availability deadline exposes a keyboard retry when the server stalls', { timeout: 20_000 }, async (t) => {
+  const { page, origin } = await newBookingPage(t);
+  const release = Promise.withResolvers();
+  await page.route('**/api/availability', async (route) => {
+    await release.promise;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  try {
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    const reload = page.getByRole('button', { name: 'Reload availability' });
+    await reload.waitFor({ timeout: 12_000 });
+    assert.match(await page.locator('#availability-announcement').textContent(), /could not be refreshed/);
+    await reload.press('Enter');
+    await waitForFocus(page, firstSlot);
+    assert.equal(await reload.isVisible(), false);
+  } finally {
+    release.resolve();
+  }
+});
