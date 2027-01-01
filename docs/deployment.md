@@ -81,7 +81,9 @@ curl -fsS http://127.0.0.1:3001/healthz
 curl -fsS http://127.0.0.1:3001/readyz
 ```
 
-Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite schema version, verifies the active-slot and request-key indexes, and reads the room, slot and booking tables. It returns HTTP 503 if those checks fail. The automated suite separately tests reservation writes.
+Liveness returns HTTP 200 when the process responds. Readiness checks the SQLite version and reads the room, slot and booking tables. Startup and any subsequent schema change trigger verification of booking indexes, publication triggers and stored inventory. Readiness returns HTTP 503 on failure. Availability, operator schedule reads and writes, and new booking submissions also return HTTP 503 with `inventory_unavailable` when those inventory checks fail. The booking page retains the pending request for retry.
+
+Keep maintenance active during repairs. Ordinary data edits outside SyncSlot may leave SQLite's schema version unchanged. Stop the workers and follow the [database verification procedure](database-recovery.md#verify-the-room-schedule) before bringing a repaired database back into service.
 
 After configuring NGINX, run the read-only deployment check from the release directory on the host.
 

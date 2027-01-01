@@ -36,7 +36,12 @@ From the Git checkout, install the browser dependencies and run the suites. The 
     npm run test:browser
     npm run test:release
 
-The release suite checks reproducible archive bytes, both recorded revisions, checksum, and overwrite protection. It also checks that a valid checksum cannot mask a mismatched embedded revision. It unpacks the archive and runs the HTTPS staging and database cutover checks from the extracted application, tools and NGINX files. During maintenance it verifies that the deployment check rejects a mismatched worker revision even when both workers are ready on the same database. It checks that both booking routes close in maintenance and that mismatched production worker settings fail the host check. It also verifies availability and private readiness routing after reopening. It also verifies that 30 concurrent requests for one slot yield one booking and 29 conflicts, including after recovery.
+The release suite checks reproducible archive bytes, both recorded revisions, checksum, and overwrite protection. Both the verifier and installer must reject a mismatched embedded revision in an archive with a matching checksum and all required entry points. The suite unpacks the candidate and runs HTTPS staging and database cutover checks with the extracted application, tools and NGINX files. During maintenance it checks for mismatched worker revisions and production settings, and confirms both booking routes are closed. It verifies availability and private readiness routing after reopening.
+
+The packaged recovery commands must reject a weakened booking index, an altered overlap trigger, overlapping published slots and a withdrawn slot with an active booking. Each rejected copy passes SQLite's own integrity check. Verify the following results in the staging job on the candidate revision.
+
+- Before and after recovery, 30 concurrent requests for one slot yield one booking and 29 conflicts.
+- After recovery, 12 overlapping publication requests with distinct start times in one room yield one new slot and 11 conflicts. The proxy log must show requests reaching both workers.
 
 The suite packages a second Git revision and starts both workers on it. It then switches to the candidate and back while NGINX holds traffic in maintenance for each restart. The earlier release must retain a booking accepted by the candidate on the same database. The baseline defaults to the first parent of the tested commit. On a feature branch, set `SYNCSLOT_RELEASE_BASELINE=origin/main` to rehearse against the preceding release explicitly. The checkout must include that revision and the baseline must support worker revision reporting. [Release switch and rollback](deployment.md#switch-or-roll-back-a-release)
 
