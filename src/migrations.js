@@ -1,5 +1,5 @@
 import { activeSlotIndex, requestKeyIndex, verifyBookingIndexes } from './booking-indexes.js';
-import { scheduleTriggers, verifyScheduleTriggers } from './schedule-integrity.js';
+import { scheduleTriggers, verifyScheduleRows, verifyScheduleTriggers } from './schedule-integrity.js';
 
 const migrations = [
   `
@@ -134,6 +134,7 @@ export function migrate(database) {
     }
     verifyBookingIndexes(database, schemaVersion);
     verifyScheduleTriggers(database, schemaVersion);
+    verifyScheduleRows(database, schemaVersion);
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');
