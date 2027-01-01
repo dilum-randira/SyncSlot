@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ test('bundle verification checks the expected revision, checksum file and actual
   await assert.rejects(readReleaseBundle(directory), /Invalid release.json metadata/);
 });
 
-test('release verification requires the runtime entry points', async (t) => {
+test('release verification rejects unreadable tar data even with a matching checksum', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-bundle-required-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const bytes = Buffer.from('not a tar archive');
@@ -50,22 +50,33 @@ test('release verification requires the runtime entry points', async (t) => {
   await assert.rejects(verifyReleaseBundle(directory, revision), /Could not read the release archive/);
 });
 
-test('release verification rejects archives outside the runtime root', async (t) => {
+test('release verification distinguishes missing entry points, unexpected roots and links', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'syncslot-bundle-unsafe-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const source = join(directory, 'source');
   await mkdir(join(source, 'syncslot/src'), { recursive: true });
-  await writeFile(join(source, 'syncslot/package.json'), '{}');
-  await writeFile(join(source, 'syncslot/src/server.js'), '');
-  await writeFile(join(source, 'syncslot/release-revision.json'), '{}');
-  await writeFile(join(source, 'escape.txt'), 'unsafe');
   const revision = 'd'.repeat(40);
-  const archive = 'syncslot-0.1.0-' + revision.slice(0, 12) + '.tar.gz';
-  const result = spawnSync('tar', ['-czf', join(directory, archive), '-C', source, '.']);
-  assert.equal(result.status, 0);
-  const bytes = await import('node:fs/promises').then(({ readFile }) => readFile(join(directory, archive)));
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  await writeFile(join(directory, 'release.json'), JSON.stringify({ version: '0.1.0', revision, archive, sha256 }));
-  await writeFile(join(directory, archive + '.sha256'), sha256 + '  ' + archive + '\n');
-  await assert.rejects(verifyReleaseBundle(directory, revision), /unsafe path/);
+  const version = '0.1.0';
+  const archive = 'syncslot-' + version + '-' + revision.slice(0, 12) + '.tar.gz';
+  async function verify(...extra) {
+    const result = spawnSync('tar', ['-czf', join(directory, archive), '-C', source, 'syncslot', ...extra]);
+    assert.equal(result.status, 0);
+    const sha256 = createHash('sha256').update(await readFile(join(directory, archive))).digest('hex');
+    await writeFile(join(directory, 'release.json'), JSON.stringify({ version, revision, archive, sha256 }));
+    await writeFile(join(directory, archive + '.sha256'), sha256 + '  ' + archive + '\n');
+    return verifyReleaseBundle(directory, revision);
+  }
+
+  await writeFile(join(source, 'syncslot/release-revision.json'), JSON.stringify({ version, revision }));
+  await assert.rejects(verify(), /missing syncslot\/package\.json/);
+  await writeFile(join(source, 'syncslot/package.json'), JSON.stringify({ version }));
+  await assert.rejects(verify(), /missing syncslot\/src\/server\.js/);
+  await writeFile(join(source, 'syncslot/src/server.js'), '');
+  await verify();
+  await writeFile(join(source, 'escape.txt'), 'outside root');
+  await assert.rejects(verify('escape.txt'), /unsafe path/);
+  if (process.platform !== 'win32') {
+    await symlink('package.json', join(source, 'syncslot/alias'));
+    await assert.rejects(verify(), /non-regular entry/);
+  }
 });
