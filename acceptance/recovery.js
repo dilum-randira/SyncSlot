@@ -26,7 +26,6 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   const earlier = join(directory, 'online.sqlite');
   const final = join(directory, 'final.sqlite');
   const recovered = join(directory, 'recovered.sqlite');
-  const weakened = join(directory, 'weakened.sqlite');
   const rejected = join(directory, 'rejected.sqlite');
 
   const room = await staging.request('/api/operator/rooms', {
@@ -75,22 +74,47 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   });
   await db('backup', final);
   assert.deepEqual(activeBookings(final, lateSlot), [late.body.id]);
-  await cp(final, weakened);
-  const alteredSnapshot = new DatabaseSync(weakened);
-  try {
-    alteredSnapshot.exec(`
+  async function rejectSnapshot(name, change, error) {
+    const path = join(directory, name + '.sqlite');
+    await cp(final, path);
+    const snapshot = new DatabaseSync(path);
+    try {
+      change(snapshot);
+      assert.equal(snapshot.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    } finally {
+      snapshot.close();
+    }
+    await assert.rejects(db('verify', path), error);
+    await assert.rejects(db('restore', path, rejected), error);
+    await assert.rejects(access(rejected), { code: 'ENOENT' });
+  }
+
+  await rejectSnapshot('weak-index', (snapshot) => {
+    snapshot.exec(`
       DROP INDEX bookings_by_active_slot;
       CREATE INDEX bookings_by_active_slot ON bookings(slot_id) WHERE cancelled_at IS NULL;
     `);
-    assert.equal(alteredSnapshot.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-  } finally {
-    alteredSnapshot.close();
-  }
-  const constraintError = /unexpected bookings_by_active_slot index definition/;
-  await assert.rejects(db('verify', weakened), constraintError);
-  await assert.rejects(db('restore', weakened, rejected), constraintError);
-  await assert.rejects(access(rejected), { code: 'ENOENT' });
+  }, /unexpected bookings_by_active_slot index definition/);
   t.diagnostic('The recovery tools rejected an intact SQLite copy with a weakened booking index.');
+
+  await rejectSnapshot('weak-trigger', (snapshot) => {
+    snapshot.exec(`
+      DROP TRIGGER slots_reject_published_overlap_insert;
+      CREATE TRIGGER slots_reject_published_overlap_insert BEFORE INSERT ON slots BEGIN SELECT 1; END;
+    `);
+  }, /unexpected slots_reject_published_overlap_insert trigger definition/);
+  await rejectSnapshot('overlap', (snapshot) => {
+    const trigger = 'slots_reject_published_overlap_update';
+    const original = snapshot.prepare('SELECT sql FROM sqlite_schema WHERE name = ?').get(trigger).sql;
+    snapshot.exec('DROP TRIGGER ' + trigger);
+    snapshot.prepare('UPDATE slots SET starts_at = ? WHERE id = ?')
+      .run(new Date(firstHour + 1_800_000).toISOString(), lateSlot);
+    snapshot.exec(original);
+  }, /overlapping published slots/);
+  await rejectSnapshot('hidden', (snapshot) => {
+    snapshot.prepare('UPDATE slots SET withdrawn_at = ? WHERE id = ?').run(new Date().toISOString(), firstSlot);
+  }, /active booking on a withdrawn slot/);
+  t.diagnostic('Recovery rejected a weakened trigger, overlapping inventory and a hidden booking before publication.');
 
   await db('restore', final, recovered);
   const verification = await db('verify', recovered);
@@ -216,6 +240,23 @@ test('a database cutover behind HTTPS retains the final receipts and invalidates
   assert.deepEqual(activeBookings(staging.databasePath, availableSlot), []);
   assert.deepEqual(activeBookings(final, availableSlot), []);
   t.diagnostic('After cutover, 30 HTTPS requests reached both recovered workers and produced 1 booking and 29 conflicts.');
+
+  const scheduleOffset = (await readFile(staging.accessLog, 'utf8')).length;
+  const competingStarts = Array.from({ length: 12 }, (_, index) =>
+    new Date(firstHour + 4 * 3_600_000 + index * 4 * 60_000).toISOString());
+  const competing = await Promise.all(competingStarts.map((startsAt) =>
+    staging.request(schedule, { method: 'POST', headers: session, body: { startsAt } })));
+  const published = competing.filter(({ status }) => status === 201);
+  assert.equal(published.length, 1);
+  assert.equal(competing.filter(({ status, body }) => status === 409 && body.error === 'slot_overlap').length, 11);
+  const scheduleLog = (await readFile(staging.accessLog, 'utf8')).slice(scheduleOffset).split('\n');
+  for (const address of staging.addresses) {
+    assert.ok(scheduleLog.some((line) => line.startsWith('POST ' + schedule + ' ') && line.endsWith(' ' + address)));
+  }
+  const after = await staging.request(schedule, { headers: session });
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.body.slots.map(({ id }) => id), [...slots, published[0].body.slot.id]);
+  t.diagnostic('After cutover, 12 competing slot publications reached both workers and produced 1 slot and 11 conflicts.');
 });
 
 function activeBookings(path, slotId) {

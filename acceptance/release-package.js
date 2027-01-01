@@ -129,6 +129,8 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
     t.diagnostic(stdout.trim());
     assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The recovery tools rejected an intact SQLite copy with a weakened booking index/);
+    assert.match(stdout, /Recovery rejected a weakened trigger, overlapping inventory and a hidden booking before publication/);
+    assert.match(stdout, /After cutover, 12 competing slot publications reached both workers and produced 1 slot and 11 conflicts/);
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
     assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /The production check rejected drift in one ready worker without logging mail settings/);
