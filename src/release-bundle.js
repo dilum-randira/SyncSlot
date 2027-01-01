@@ -48,6 +48,18 @@ export function runBundleTar(bytes, args) {
 
 export async function verifyReleaseBundle(directory, expectedRevision) {
   const bundle = await readReleaseBundle(directory, expectedRevision);
+  const paths = runBundleTar(bundle.bytes, ['-tzf', '-']);
+  const entries = paths.trimEnd().split('\n');
+  if (!entries.length || entries.some((entry) => !entry.startsWith('syncslot/') || entry.split('/').includes('..'))) {
+    throw new Error('The release archive contains an unsafe path.');
+  }
+  const listing = runBundleTar(bundle.bytes, ['-tvzf', '-']);
+  if (listing.split('\n').some((entry) => entry && !/^[d-][rwx-]{9} /.test(entry))) {
+    throw new Error('The release archive contains a non-regular entry.');
+  }
+  for (const required of ['syncslot/package.json', 'syncslot/src/server.js', 'syncslot/release-revision.json']) {
+    if (!entries.includes(required)) throw new Error('The release archive is missing ' + required + '.');
+  }
   const contents = runBundleTar(bundle.bytes, ['-xOzf', '-', 'syncslot/release-revision.json']);
   let stamp;
   try {

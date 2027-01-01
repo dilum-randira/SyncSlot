@@ -98,7 +98,7 @@ test('a bundle with a matching checksum cannot install a different embedded revi
     ['src/release-verify-cli.js', directory, revision],
     ['src/deployment-install-cli.js', directory, deployment, revision],
   ]) {
-    await assert.rejects(run(process.execPath, args, { cwd: root }), /archived release revision or version does not match/);
+    await assert.rejects(run(process.execPath, args, { cwd: root }), /(?:archived release revision or version does not match|release archive is missing syncslot\/package\.json)/);
   }
   assert.deepEqual(await readdir(deployment), []);
 });

@@ -14,7 +14,7 @@ From a trusted SyncSlot checkout, use the full commit ID from the candidate’s 
 
     npm run release:verify -- /path/to/bundle "$revision"
 
-The command checks the expected revision, the checksum file, the archive bytes, and the version and revision embedded in the archive. Use bundles from the SyncSlot release workflow or a trusted checkout so the source of the metadata is known.
+The command checks the expected revision, the checksum file, the archive bytes, and the version and revision embedded in the archive. It also requires the runtime entry points under `syncslot/`, rejects paths outside that root, and rejects links or special files. Use bundles from the SyncSlot release workflow or a trusted checkout so the source of the metadata is known.
 
 From the bundle directory on Linux, use the archive filename listed in the metadata.
 
