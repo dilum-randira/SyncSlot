@@ -92,6 +92,98 @@ test('verification, backup and restore reject booking indexes with altered defin
   assert.ok((await readdir(directory)).every((name) => /^altered-[0-9]\.sqlite(?:-wal|-shm)?$/.test(name)));
 });
 
+test('missing or weakened publication triggers stop startup, backup and recovery', async (t) => {
+  const directory = await temporaryDirectory(t);
+  for (const operation of ['insert', 'update']) {
+    const path = join(directory, operation + '.sqlite');
+    const trigger = 'slots_reject_published_overlap_' + operation;
+    const store = await openStore(path, { demoData: false });
+    store.close();
+    modifyDatabase(path, 'DROP TRIGGER ' + trigger);
+    const missing = new RegExp('missing the ' + trigger + ' trigger');
+    assert.throws(() => verifyDatabase(path), missing);
+    await assert.rejects(openStore(path), missing);
+
+    modifyDatabase(path, 'CREATE TRIGGER ' + trigger + ' BEFORE ' + operation + ' ON slots BEGIN SELECT 1; END');
+    const changed = new RegExp('unexpected ' + trigger + ' trigger definition');
+    assert.throws(() => verifyDatabase(path), changed);
+    await assert.rejects(openStore(path), changed);
+    await assert.rejects(backupDatabase(path, join(directory, 'backup.sqlite')), changed);
+    await assert.rejects(restoreDatabase(path, join(directory, 'restored.sqlite')), changed);
+  }
+  assert.ok((await readdir(directory)).every((name) => /^(insert|update)\.sqlite(?:-wal|-shm)?$/.test(name)));
+});
+
+test('recovery checks actual room intervals even with valid triggers and SQLite integrity', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, 'schedule.sqlite');
+  const store = await openStore(path, { demoData: false });
+  store.close();
+  modifyDatabase(path, `
+    INSERT INTO rooms VALUES ('a', 'Room A', 5, 'East'), ('b', 'Room B', 5, 'West');
+    INSERT INTO slots VALUES
+      ('first', 'a', '2099-01-01T09:00:00.000Z', '2099-01-01T10:00:00.000Z', NULL),
+      ('next', 'a', '2099-01-01T10:00:00.000Z', '2099-01-01T11:00:00.000Z', NULL),
+      ('parallel', 'b', '2099-01-01T09:00:00.000Z', '2099-01-01T10:00:00.000Z', NULL),
+      ('old', 'a', '2099-01-01T09:30:00.000Z', '2099-01-01T10:30:00.000Z', '2026-01-02');
+    INSERT INTO bookings (id, slot_id, customer_name, created_at, cancelled_at)
+      VALUES ('receipt', 'old', 'Fixture', '2026-01-01', '2026-01-02');
+  `);
+  assert.deepEqual(verifyDatabase(path), { version: schemaVersion });
+  await restoreDatabase(path, join(directory, 'valid.sqlite'));
+
+  async function rejectCopy(error) {
+    assert.throws(() => verifyDatabase(path), error);
+    await assert.rejects(openStore(path, { demoData: false }), error);
+    await assert.rejects(backupDatabase(path, join(directory, 'backup.sqlite')), error);
+    await assert.rejects(restoreDatabase(path, join(directory, 'bad.sqlite')), error);
+    assert.ok((await readdir(directory)).every((name) => /^(schedule|valid)\.sqlite(?:-wal|-shm)?$/.test(name)));
+  }
+
+  modifyDatabase(path, "UPDATE bookings SET cancelled_at = NULL WHERE id = 'receipt'");
+  await rejectCopy(/active booking on a withdrawn slot/);
+  modifyDatabase(path, `
+    UPDATE bookings SET cancelled_at = '2026-01-02' WHERE id = 'receipt';
+    UPDATE slots SET starts_at = '2099-01-01T09:30:00.000+05:30' WHERE id = 'old';
+  `);
+  await rejectCopy(/invalid slot interval/);
+
+  const database = new DatabaseSync(path);
+  try {
+    const trigger = 'slots_reject_published_overlap_update';
+    const original = database.prepare('SELECT sql FROM sqlite_schema WHERE name = ?').get(trigger).sql;
+    database.exec('DROP TRIGGER ' + trigger);
+    database.exec("UPDATE slots SET starts_at = '2099-01-01T09:30:00.000Z', withdrawn_at = NULL WHERE id = 'old'");
+    database.exec(original);
+    assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    database.close();
+  }
+  await rejectCopy(/overlapping published slots/);
+});
+
+test('upgrading overlapping legacy inventory rolls back the migration', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, 'legacy.sqlite');
+  modifyDatabase(path, await readFile(new URL('./fixtures/initial-schema.sql', import.meta.url), 'utf8'));
+  modifyDatabase(path, `
+    INSERT INTO rooms VALUES ('room', 'Room', 4, 'West');
+    INSERT INTO slots VALUES
+      ('one', 'room', '2099-01-01T09:00:00.000Z', '2099-01-01T10:00:00.000Z'),
+      ('two', 'room', '2099-01-01T09:59:59.999Z', '2099-01-01T11:00:00.000Z');
+  `);
+  assert.throws(() => verifyDatabase(path), /overlapping published slots/);
+  await assert.rejects(openStore(path), /overlapping published slots/);
+  const database = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 0);
+    assert.equal(database.prepare('SELECT count(*) AS n FROM slots').get().n, 2);
+    assert.equal(database.prepare("SELECT 1 FROM pragma_table_info('slots') WHERE name = 'withdrawn_at'").get(), undefined);
+  } finally {
+    database.close();
+  }
+});
+
 test('legacy verification requires slot uniqueness before cancellation was supported', async (t) => {
   const directory = await temporaryDirectory(t);
   const path = join(directory, 'legacy.sqlite');

@@ -83,11 +83,13 @@ test('a bundle with a matching checksum cannot install a different embedded revi
   const directory = await temporaryDirectory(t);
   const source = join(directory, 'source');
   const deployment = join(directory, 'deployment');
-  await mkdir(join(source, 'syncslot'), { recursive: true });
+  await mkdir(join(source, 'syncslot/src'), { recursive: true });
   await mkdir(deployment);
   const version = '0.1.0';
   const revision = 'a'.repeat(40);
   const archive = releaseArchiveName(version, revision);
+  await writeFile(join(source, 'syncslot/package.json'), JSON.stringify({ name: 'syncslot', version }));
+  await writeFile(join(source, 'syncslot/src/server.js'), '');
   await writeFile(join(source, 'syncslot/release-revision.json'), JSON.stringify({ version, revision: 'b'.repeat(40) }));
   await run('tar', ['-czf', join(directory, archive), '-C', source, 'syncslot']);
   const checksum = sha256(await readFile(join(directory, archive)));
@@ -98,7 +100,7 @@ test('a bundle with a matching checksum cannot install a different embedded revi
     ['src/release-verify-cli.js', directory, revision],
     ['src/deployment-install-cli.js', directory, deployment, revision],
   ]) {
-    await assert.rejects(run(process.execPath, args, { cwd: root }), /(?:archived release revision or version does not match|release archive is missing syncslot\/package\.json)/);
+    await assert.rejects(run(process.execPath, args, { cwd: root }), /archived release revision or version does not match/);
   }
   assert.deepEqual(await readdir(deployment), []);
 });
@@ -127,6 +129,8 @@ test('the unpacked release passes HTTPS, database cutover and release switching 
     t.diagnostic(stdout.trim());
     assert.match(stdout, /30 simultaneous HTTPS requests reached both workers and produced 1 booking and 29 conflicts/);
     assert.match(stdout, /The recovery tools rejected an intact SQLite copy with a weakened booking index/);
+    assert.match(stdout, /Recovery rejected a weakened trigger, overlapping inventory and a hidden booking before publication/);
+    assert.match(stdout, /After cutover, 12 competing slot publications reached both workers and produced 1 slot and 11 conflicts/);
     assert.match(stdout, /The maintenance check rejected two ready workers using different SQLite files/);
     assert.match(stdout, /The maintenance check rejected a mismatched worker release revision/);
     assert.match(stdout, /The production check rejected drift in one ready worker without logging mail settings/);
