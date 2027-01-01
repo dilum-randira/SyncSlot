@@ -87,8 +87,8 @@ test('idempotent retries converge across processes and survive restart', { timeo
   await Promise.all([first.stop(), second.stop()]);
   const database = new DatabaseSync(fixture.path);
   try {
-    database.prepare('UPDATE slots SET starts_at = ? WHERE id = ?')
-      .run('2000-01-01T00:00:00.000Z', slot.id);
+    database.prepare('UPDATE slots SET starts_at = ?, ends_at = ? WHERE id = ?')
+      .run('2000-01-01T00:00:00.000Z', '2000-01-01T01:00:00.000Z', slot.id);
     const rows = database.prepare('SELECT id, slot_id AS slotId FROM bookings WHERE idempotency_key = ?').all(key);
     assert.deepEqual(rows.map((row) => ({ ...row })), [{ id: created.body.id, slotId: slot.id }]);
   } finally {
