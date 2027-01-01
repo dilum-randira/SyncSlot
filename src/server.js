@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { defaultDatabasePath, readServerConfig } from './config.js';
 import { CredentialsBusy, normalizeEmail, sessionLifetime } from './customers.js';
+import { InventoryUnavailable } from './inventory-guard.js';
 import { isMailAddress } from './mail-message.js';
 import { createMailOutbox } from './mail-outbox.js';
 import { createResendDelivery } from './mail-resend.js';
@@ -438,6 +439,10 @@ export async function createApp(databasePath = defaultDatabasePath, {
       if (error instanceof CredentialsBusy) {
         response.setHeader('Retry-After', '1');
         return sendJson(response, 503, { error: 'auth_busy', message: 'Account requests are busy. Please try again.' });
+      }
+
+      if (error instanceof InventoryUnavailable) {
+        return sendJson(response, 503, { error: 'inventory_unavailable', message: 'The room schedule is unavailable. Please try again later.' });
       }
 
       if (isDatabaseBusy(error)) {

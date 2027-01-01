@@ -1,7 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { verifyBookingIndexes } from './booking-indexes.js';
+import { verifyInventory } from './inventory-guard.js';
 import { schemaVersion } from './migrations.js';
-import { verifyScheduleRows, verifyScheduleTriggers } from './schedule-integrity.js';
 
 const expectedFields = [
   [0, 'rooms', ['id', 'name', 'capacity', 'location']],
@@ -56,13 +55,10 @@ export function verifyDatabase(path) {
       }
     }
 
-    verifyBookingIndexes(database, version);
-    verifyScheduleTriggers(database, version);
-
     const integrity = database.prepare('PRAGMA integrity_check(1)').get();
     if (integrity?.integrity_check !== 'ok') throw new Error('SQLite integrity check failed.');
     if (database.prepare('PRAGMA foreign_key_check').get()) throw new Error('SQLite foreign key check failed.');
-    verifyScheduleRows(database, version);
+    verifyInventory(database, version);
 
     return { version };
   } finally {

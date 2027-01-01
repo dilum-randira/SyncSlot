@@ -3,12 +3,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
-import { verifyBookingIndexes } from './booking-indexes.js';
 import { createCustomerStore } from './customers.js';
 import { databaseFileIdentity } from './database-identity.js';
+import { createInventoryGuard } from './inventory-guard.js';
 import { migrate, schemaVersion } from './migrations.js';
 import { createRoomStore } from './rooms.js';
-import { verifyScheduleTriggers } from './schedule-integrity.js';
 import { createScheduleStore, sqliteNow } from './scheduling.js';
 
 const rooms = [
@@ -30,6 +29,7 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   const database = new DatabaseSync(databasePath);
   let location;
   let openedIdentity;
+  let inventory;
 
   try {
     location = database.location();
@@ -40,14 +40,14 @@ export async function openStore(databasePath, { demoData = true } = {}) {
       PRAGMA foreign_keys = ON;
     `);
 
-    migrate(database);
-    if (demoData) seedInventory(database);
+    const validatedSchema = migrate(database);
+    inventory = createInventoryGuard(database, schemaVersion, validatedSchema);
+    if (demoData) inventory.write(() => seedInventory(database));
   } catch (error) {
     database.close();
     throw error;
   }
 
-  const readSchemaVersion = database.prepare('PRAGMA user_version');
   const checkInventory = database.prepare(`
     SELECT id FROM rooms
     UNION ALL SELECT id FROM slots
@@ -133,15 +133,12 @@ export async function openStore(databasePath, { demoData = true } = {}) {
   return {
     databaseIdentity: openedIdentity,
     isReady() {
-      if (readSchemaVersion.get().user_version !== schemaVersion) return false;
       if (location !== null && databaseFileIdentity(location) !== openedIdentity) return false;
-      verifyBookingIndexes(database, schemaVersion);
-      verifyScheduleTriggers(database, schemaVersion);
-      checkInventory.get();
+      inventory.read(() => checkInventory.get());
       return true;
     },
     rooms: catalog,
-    schedule: createScheduleStore(database),
+    schedule: createScheduleStore(database, inventory),
     customers: createCustomerStore(database),
     lookupBooking(reference, operatorId) {
       return operatorBooking.get(reference, operatorId);
@@ -164,17 +161,17 @@ export async function openStore(databasePath, { demoData = true } = {}) {
       return { booking };
     },
     availability() {
-      return {
+      return inventory.read(() => ({
         timeZone: 'Asia/Colombo',
         rooms: catalog.list(),
         slots: listSlots.all(new Date().toISOString()).map((slot) => ({
           ...slot,
           available: Boolean(slot.available),
         })),
-      };
+      }));
     },
     book(slotId, name, idempotencyKey = null, customerId = null) {
-      const booking = insertBooking.get(randomUUID(), name, idempotencyKey, customerId, slotId);
+      const booking = inventory.write(() => insertBooking.get(randomUUID(), name, idempotencyKey, customerId, slotId));
       if (booking) return { booking };
 
       const previous = idempotencyKey && readAttempt.get(idempotencyKey);
@@ -230,28 +227,20 @@ function seedInventory(database) {
   `);
   const today = new Date();
 
-  database.exec('BEGIN IMMEDIATE');
-  try {
-    for (const room of rooms) {
-      insertRoom.run(room.id, room.name, room.capacity, room.location);
+  for (const room of rooms) {
+    insertRoom.run(room.id, room.name, room.capacity, room.location);
 
-      for (let offset = 0; offset < 7; offset++) {
-        const date = new Date(today.getTime() + offset * 86_400_000);
-        const parts = Object.fromEntries(localCalendar.formatToParts(date).map(({ type, value }) => [type, value]));
-        const day = `${parts.year}-${parts.month}-${parts.day}`;
-        for (const hour of openingHours) {
-          const start = new Date(`${day}T${hour}:00+05:30`);
-          const end = new Date(start.getTime() + 60 * 60 * 1000);
-          const startsAt = start.toISOString();
-          const endsAt = end.toISOString();
-          insertSlot.run(`${room.id}-${day}-${hour}`, room.id, startsAt, endsAt, room.id, endsAt, startsAt);
-        }
+    for (let offset = 0; offset < 7; offset++) {
+      const date = new Date(today.getTime() + offset * 86_400_000);
+      const parts = Object.fromEntries(localCalendar.formatToParts(date).map(({ type, value }) => [type, value]));
+      const day = `${parts.year}-${parts.month}-${parts.day}`;
+      for (const hour of openingHours) {
+        const start = new Date(`${day}T${hour}:00+05:30`);
+        const end = new Date(start.getTime() + 60 * 60 * 1000);
+        const startsAt = start.toISOString();
+        const endsAt = end.toISOString();
+        insertSlot.run(`${room.id}-${day}-${hour}`, room.id, startsAt, endsAt, room.id, endsAt, startsAt);
       }
     }
-
-    database.exec('COMMIT');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    throw error;
   }
 }

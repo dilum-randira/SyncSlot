@@ -1,5 +1,6 @@
-import { activeSlotIndex, requestKeyIndex, verifyBookingIndexes } from './booking-indexes.js';
-import { scheduleTriggers, verifyScheduleRows, verifyScheduleTriggers } from './schedule-integrity.js';
+import { activeSlotIndex, requestKeyIndex } from './booking-indexes.js';
+import { verifyInventory } from './inventory-guard.js';
+import { scheduleTriggers } from './schedule-integrity.js';
 
 const migrations = [
   `
@@ -132,10 +133,10 @@ export function migrate(database) {
       database.exec(migrations[index]);
       database.exec(`PRAGMA user_version = ${index + 1}`);
     }
-    verifyBookingIndexes(database, schemaVersion);
-    verifyScheduleTriggers(database, schemaVersion);
-    verifyScheduleRows(database, schemaVersion);
+    verifyInventory(database, schemaVersion);
+    const validatedSchema = database.prepare('PRAGMA schema_version').get().schema_version;
     database.exec('COMMIT');
+    return validatedSchema;
   } catch (error) {
     database.exec('ROLLBACK');
     throw error;

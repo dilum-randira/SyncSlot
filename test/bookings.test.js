@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -921,6 +921,57 @@ test('both workers withdraw readiness when an overlap trigger changes', { timeou
     }
     database.exec('DROP TRIGGER ' + trigger + '; ' + original);
     for (const { url } of workers) assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
+  } finally {
+    database.close();
+  }
+});
+
+test('inventory writes recheck changed schema before accepting traffic on either worker', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const [first, second] = await Promise.all([fixture.start(), fixture.start()]);
+  const cookie = await registerCustomer(first.url, 'guard');
+  const { endpoint, interval } = await prepareBatchRoom(fixture, first.url, 'guard', cookie);
+  const startsAt = scheduleStart();
+  const publish = () => requestJson(first.url, endpoint, 'POST', { startsAt: addMinutes(startsAt, 30) }, cookie);
+  const created = await requestJson(first.url, endpoint, 'POST', { startsAt }, cookie);
+  assert.equal(created.status, 201);
+  const slotId = created.body.slot.id;
+  const key = randomUUID();
+  const book = (url) => reserve(url, slotId, 'Test guest', key);
+  const database = new DatabaseSync(fixture.path);
+  try {
+    const trigger = 'slots_reject_published_overlap_insert';
+    const original = database.prepare('SELECT sql FROM sqlite_schema WHERE name = ?').get(trigger).sql;
+    database.exec('DROP TRIGGER ' + trigger);
+    const attempts = await Promise.all([
+      publish(), book(first.url), book(second.url),
+      requestJson(first.url, endpoint, 'GET', undefined, cookie),
+      requestJson(second.url, endpoint + '/batch', 'POST', interval, cookie),
+      requestJson(second.url, endpoint, 'PUT', { slotId, published: false }, cookie),
+      requestJson(first.url, '/api/availability', 'GET'),
+      requestJson(second.url, '/api/bookings/submit', 'POST', { slotId, name: 'Test guest', bookingOwner: null }),
+    ]);
+    for (const attempt of attempts) {
+      assert.equal(attempt.status, 503);
+      assert.equal(attempt.body.error, 'inventory_unavailable');
+    }
+    const roomId = database.prepare('SELECT room_id FROM slots WHERE id = ?').get(slotId).room_id;
+    const slots = database.prepare('SELECT id, withdrawn_at FROM slots WHERE room_id = ?').all(roomId);
+    assert.deepEqual(slots.map((slot) => ({ ...slot })), [{ id: slotId, withdrawn_at: null }]);
+    assert.equal(database.prepare('SELECT count(*) AS n FROM bookings').get().n, 0);
+
+    database.prepare('INSERT INTO slots (id, room_id, starts_at, ends_at) VALUES (?, ?, ?, ?)')
+      .run('overlap', roomId, addMinutes(startsAt, 30), addMinutes(startsAt, 90));
+    database.exec(original);
+    assert.equal((await book(first.url)).status, 503);
+    assert.equal((await requestJson(second.url, '/readyz', 'GET')).status, 503);
+
+    database.exec("DELETE FROM slots WHERE id = 'overlap'");
+    assert.equal((await publish()).body.error, 'slot_overlap');
+    const results = await Promise.all([book(first.url), book(second.url)]);
+    assert.deepEqual(results.map(({ status }) => status).sort(), [200, 201]);
+    assert.equal(results[0].body.id, results[1].body.id);
+    assert.equal(database.prepare('SELECT count(*) AS n FROM bookings').get().n, 1);
   } finally {
     database.close();
   }

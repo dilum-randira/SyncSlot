@@ -6,7 +6,7 @@ const slotFields = 'id, starts_at AS startsAt, ends_at AS endsAt, withdrawn_at A
 const activeBooking = 'EXISTS (SELECT 1 FROM bookings WHERE slot_id = slots.id AND cancelled_at IS NULL)';
 const operatorCanWrite = "EXISTS (SELECT 1 FROM customers WHERE id = :operatorId AND role = 'operator')";
 
-export function createScheduleStore(database) {
+export function createScheduleStore(database, inventory) {
   const slotView = `SELECT ${slotFields}, ${activeBooking} AS booked FROM slots`;
   const list = database.prepare(`${slotView} WHERE room_id = ? AND starts_at > ${sqliteNow} ORDER BY starts_at`);
   const read = database.prepare(`${slotView} WHERE id = ? AND room_id = ?`);
@@ -27,7 +27,7 @@ export function createScheduleStore(database) {
     RETURNING ${slotFields}
   `);
 
-  function create(roomId, startsAt, endsAt, operatorId) {
+  function insertSlot(roomId, startsAt, endsAt, operatorId) {
     try {
       const slot = insert.get({ id: randomUUID(), roomId, startsAt, endsAt, operatorId });
       if (slot) return { slot: normalize(slot) };
@@ -40,13 +40,13 @@ export function createScheduleStore(database) {
 
   return {
     list(roomId) {
-      return list.all(roomId).map(normalize);
+      return inventory.read(() => list.all(roomId).map(normalize));
     },
-    create,
+    create(roomId, startsAt, endsAt, operatorId) {
+      return inventory.write(() => insertSlot(roomId, startsAt, endsAt, operatorId));
+    },
     createBatch(roomId, intervals, operatorId) {
-      database.exec('BEGIN IMMEDIATE');
-      let committed = false;
-      try {
+      return inventory.write(() => {
         if (!hasOperator.get({ operatorId }).allowed) return { reason: 'operator_required' };
         const { now } = readNow.get();
         const slots = [];
@@ -60,22 +60,18 @@ export function createScheduleStore(database) {
             continue;
           }
 
-          const result = create(roomId, startsAt, endsAt, operatorId);
+          const result = insertSlot(roomId, startsAt, endsAt, operatorId);
           if (!result.slot) return { reason: result.reason, startsAt };
           slots.push(result.slot);
           created++;
         }
 
-        database.exec('COMMIT');
-        committed = true;
         return { slots, created, existing: slots.length - created };
-      } finally {
-        if (!committed) database.exec('ROLLBACK');
-      }
+      });
     },
     setPublished(roomId, id, published, operatorId) {
       try {
-        const changed = changePublication.get({ roomId, id, published: Number(published), operatorId });
+        const changed = inventory.write(() => changePublication.get({ roomId, id, published: Number(published), operatorId }));
         if (changed) return { slot: normalize(changed) };
         const slot = read.get(id, roomId);
         if (!slot) return { reason: 'slot_not_found' };
