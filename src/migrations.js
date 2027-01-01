@@ -1,4 +1,5 @@
 import { activeSlotIndex, requestKeyIndex, verifyBookingIndexes } from './booking-indexes.js';
+import { scheduleTriggers, verifyScheduleTriggers } from './schedule-integrity.js';
 
 const migrations = [
   `
@@ -78,27 +79,8 @@ const migrations = [
   `
     ALTER TABLE slots ADD COLUMN withdrawn_at TEXT;
 
-    CREATE TRIGGER slots_reject_published_overlap_insert
-    BEFORE INSERT ON slots
-    WHEN NEW.withdrawn_at IS NULL AND EXISTS (
-      SELECT 1 FROM slots
-      WHERE room_id = NEW.room_id AND withdrawn_at IS NULL
-        AND starts_at < NEW.ends_at AND ends_at > NEW.starts_at
-    )
-    BEGIN
-      SELECT RAISE(ABORT, 'slot_overlap');
-    END;
-
-    CREATE TRIGGER slots_reject_published_overlap_update
-    BEFORE UPDATE OF room_id, starts_at, ends_at, withdrawn_at ON slots
-    WHEN NEW.withdrawn_at IS NULL AND EXISTS (
-      SELECT 1 FROM slots
-      WHERE room_id = NEW.room_id AND id <> OLD.id AND withdrawn_at IS NULL
-        AND starts_at < NEW.ends_at AND ends_at > NEW.starts_at
-    )
-    BEGIN
-      SELECT RAISE(ABORT, 'slot_overlap');
-    END;
+    ${scheduleTriggers.slots_reject_published_overlap_insert};
+    ${scheduleTriggers.slots_reject_published_overlap_update};
   `,
   `
     CREATE TABLE sign_in_attempts (
@@ -151,6 +133,7 @@ export function migrate(database) {
       database.exec(`PRAGMA user_version = ${index + 1}`);
     }
     verifyBookingIndexes(database, schemaVersion);
+    verifyScheduleTriggers(database, schemaVersion);
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');

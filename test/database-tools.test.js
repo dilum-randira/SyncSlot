@@ -92,6 +92,28 @@ test('verification, backup and restore reject booking indexes with altered defin
   assert.ok((await readdir(directory)).every((name) => /^altered-[0-9]\.sqlite(?:-wal|-shm)?$/.test(name)));
 });
 
+test('missing or weakened publication triggers stop startup, backup and recovery', async (t) => {
+  const directory = await temporaryDirectory(t);
+  for (const operation of ['insert', 'update']) {
+    const path = join(directory, operation + '.sqlite');
+    const trigger = 'slots_reject_published_overlap_' + operation;
+    const store = await openStore(path, { demoData: false });
+    store.close();
+    modifyDatabase(path, 'DROP TRIGGER ' + trigger);
+    const missing = new RegExp('missing the ' + trigger + ' trigger');
+    assert.throws(() => verifyDatabase(path), missing);
+    await assert.rejects(openStore(path), missing);
+
+    modifyDatabase(path, 'CREATE TRIGGER ' + trigger + ' BEFORE ' + operation + ' ON slots BEGIN SELECT 1; END');
+    const changed = new RegExp('unexpected ' + trigger + ' trigger definition');
+    assert.throws(() => verifyDatabase(path), changed);
+    await assert.rejects(openStore(path), changed);
+    await assert.rejects(backupDatabase(path, join(directory, 'backup.sqlite')), changed);
+    await assert.rejects(restoreDatabase(path, join(directory, 'restored.sqlite')), changed);
+  }
+  assert.ok((await readdir(directory)).every((name) => /^(insert|update)\.sqlite(?:-wal|-shm)?$/.test(name)));
+});
+
 test('legacy verification requires slot uniqueness before cancellation was supported', async (t) => {
   const directory = await temporaryDirectory(t);
   const path = join(directory, 'legacy.sqlite');

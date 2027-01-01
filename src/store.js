@@ -8,6 +8,7 @@ import { createCustomerStore } from './customers.js';
 import { databaseFileIdentity } from './database-identity.js';
 import { migrate, schemaVersion } from './migrations.js';
 import { createRoomStore } from './rooms.js';
+import { verifyScheduleTriggers } from './schedule-integrity.js';
 import { createScheduleStore, sqliteNow } from './scheduling.js';
 
 const rooms = [
@@ -135,6 +136,7 @@ export async function openStore(databasePath, { demoData = true } = {}) {
       if (readSchemaVersion.get().user_version !== schemaVersion) return false;
       if (location !== null && databaseFileIdentity(location) !== openedIdentity) return false;
       verifyBookingIndexes(database, schemaVersion);
+      verifyScheduleTriggers(database, schemaVersion);
       checkInventory.get();
       return true;
     },

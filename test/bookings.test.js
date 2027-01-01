@@ -902,6 +902,30 @@ test('operator-managed deployments start empty and report liveness separately fr
   assert.equal((await requestJson(restarted.url, '/readyz', 'GET')).status, 200);
 });
 
+test('both workers withdraw readiness when an overlap trigger changes', { timeout: 15_000 }, async (t) => {
+  const fixture = await createFixture(t);
+  const workers = await Promise.all([fixture.start(), fixture.start()]);
+  const database = new DatabaseSync(fixture.path);
+  try {
+    const trigger = 'slots_reject_published_overlap_update';
+    const original = database.prepare('SELECT sql FROM sqlite_schema WHERE name = ?').get(trigger).sql;
+    database.exec('DROP TRIGGER ' + trigger);
+    database.exec(original.replace('ends_at > NEW.starts_at', 'ends_at < NEW.starts_at'));
+    for (const { url } of workers) {
+      for (const path of ['/readyz', '/internal/deployment-ready']) {
+        const probe = await requestJson(url, path, 'GET');
+        assert.equal(probe.status, 503);
+        assert.deepEqual(probe.body, { status: 'unavailable' });
+      }
+      assert.equal((await requestJson(url, '/healthz', 'GET')).status, 200);
+    }
+    database.exec('DROP TRIGGER ' + trigger + '; ' + original);
+    for (const { url } of workers) assert.equal((await requestJson(url, '/readyz', 'GET')).status, 200);
+  } finally {
+    database.close();
+  }
+});
+
 test('SIGTERM drains an accepted booking before the service exits', {
   timeout: 15_000,
   skip: process.platform === 'win32' ? 'POSIX process signals' : false,
